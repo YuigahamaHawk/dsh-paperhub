@@ -68,6 +68,8 @@ After installing [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deeps
 @yuigahamahawk/dsh-paperhub@latest
 ```
 
+You can also download the [latest stable package from GitHub](https://github.com/YuigahamaHawk/dsh-paperhub/releases/latest/download/dsh-paperhub.tgz).
+
 Confirm that **dsh-paperhub** is enabled on the **Plugins** page, then open **Library** from the sidebar and choose **Import** to add your first PDF or EPUB. After opening a PDF, use **Reflow / Original** to switch views. Select the translation button in the toolbar to start bilingual reading.
 
 ## Model selection

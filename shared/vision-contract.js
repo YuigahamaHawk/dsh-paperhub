@@ -36,7 +36,6 @@ export function validateVisionPage(parsed, page) {
     })
   }
   if (parsed.regions.length > 0 && regions.length === 0) throw new Error('All visual regions failed validation; the old layout was kept.')
-  if (known.size > 0 && !regions.length && !parsed.textBlocks?.length && !parsed.paragraphs?.length && !parsed.captionFixes?.length) throw new Error('The visual model did not classify the page text; retry this page.')
   const textBlocks = (Array.isArray(parsed.textBlocks) ? parsed.textBlocks : []).filter(group => TEXT_KINDS.has(group?.kind)).map(group => ({ ids: ids(group.ids), kind: group.kind, level: Math.max(1, Math.min(6, Number(group.level) || 2)) })).filter(group => group.ids.length > 0).slice(0, 2000)
   const paragraphs = (Array.isArray(parsed.paragraphs) ? parsed.paragraphs : []).map(ids).filter(group => group.length > 0).slice(0, 160)
   const captionFixes = (Array.isArray(parsed.captionFixes) ? parsed.captionFixes : []).filter(fix => known.has(fix?.id) && ['caption', 'paragraph'].includes(fix.kind)).slice(0, 160).map(({ id, kind }) => ({ id, kind }))

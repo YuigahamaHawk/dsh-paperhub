@@ -227,7 +227,7 @@ export class MineruService {
       const status=await this.status()
       if(combined.aborted)throw new ReaderError('aborted','已停止本机解析')
       if(!status.available)throw new ReaderError('parser-unavailable',status.message)
-      const baseKey=`mineru-local-v2-${status.version}|${status.tier}|image-analysis-off|${hash.digest('hex')}`
+      const baseKey=`mineru-local-v3-${status.version}|${status.tier}|image-analysis-off|${hash.digest('hex')}`
       const key = pages ? baseKey + '|pages:' + pages.join(',') : baseKey
       if(!force){
         const cached=await this.store.getCachedReflow(key)

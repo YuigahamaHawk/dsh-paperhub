@@ -170,8 +170,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       const id = String(plainObject(params).id ?? '')
       const doc = store.getDoc(id)
       if (doc === null) throw new ReaderError('not-found', `document ${id} does not exist`)
-      const content = await store.getContent(id)
-      return { doc, content }
+      return { doc, ...await store.getContentSnapshot(id) }
     },
 
     async 'library.update'(params) {
@@ -198,13 +197,25 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
     async 'content.save'(params) {
       await store.init()
       const src = plainObject(params)
-      const doc = await store.saveContent(String(src.id ?? ''), plainObject(src.content))
-      return { doc }
+      return store.saveContentSnapshot(String(src.id ?? ''), plainObject(src.content), src.runId, src.expectedRevision)
+    },
+
+    async 'content.beginLayout'(params) {
+      await store.init()
+      const src = plainObject(params)
+      return store.beginLayout(String(src.id ?? ''), src.expectedRevision)
+    },
+
+    async 'content.saveLayoutPage'(params) {
+      await store.init()
+      const src = plainObject(params)
+      return store.saveLayoutPage(String(src.id ?? ''), src.runId, src.page, src.meta)
     },
 
     async 'content.backup'(params) {
       await store.init()
-      await store.backupContent(String(plainObject(params).id ?? ''))
+      const src = plainObject(params)
+      await store.backupContent(String(src.id ?? ''), src.runId, src.expectedRevision)
       return { ok: true }
     },
 
@@ -224,8 +235,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
 
     async 'content.restore'(params) {
       await store.init()
-      const content = await store.restoreContent(String(plainObject(params).id ?? ''))
-      return { content }
+      return store.restoreContentSnapshot(String(plainObject(params).id ?? ''))
     },
 
     async 'annotations.list'(params) {
@@ -344,6 +354,9 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       const context = plainObject(src.context)
       const docTitle = typeof context.title === 'string' ? context.title : ''
       const contextText = truncateBytes(typeof context.text === 'string' ? context.text : '', settings.ai.chat.maxContextChars)
+      const passages = context.sourceKind && typeof context.passages === 'string'
+        ? truncateBytes(context.passages, Math.max(0, settings.ai.chat.maxContextChars - Buffer.byteLength(contextText, 'utf8')))
+        : ''
       const figureImage = typeof context.figureImage === 'string' ? context.figureImage : undefined
       const systemParts = [
         'You are the reading assistant inside dsh-paperhub, an immersive document reader.',
@@ -352,11 +365,15 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
         'Markdown is supported. Keep answers focused; use short paragraphs or bullet lists.',
       ]
       if (context.sourceKind === 'media' && !figureImage) {
-        systemParts.push('Only the figure or table description is provided. Base the answer on that description and explain any limits on what you can infer.')
+        systemParts.push('No figure or table image is attached. Use the supplied caption and any document passages. Do not claim to see visual details.')
       }
       if (contextText.trim() !== '') {
         const heading = context.sourceKind ? 'Selected source' : 'Current document'
         systemParts.push(`# ${heading}\n${docTitle !== '' ? `Title: ${docTitle}\n` : ''}\n---\n${contextText}\n---`)
+      }
+      if (passages.trim()) {
+        systemParts.push('Use the selected source as the focus. Relate it to evidence in the document passages below and cite their supplied page or section labels for claims drawn from them.',
+          '# Supporting passages from the same document\n---\n' + passages + '\n---')
       }
       const messages = Array.isArray(src.messages) ? src.messages : []
       let text = ''
@@ -461,7 +478,16 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       emit('done', { type: 'done', value: result })
     },
 
-    /** Vision layout: page image + text candidates → corrected region boxes/roles. */
+    async 'ai.paragraphBoundaries'(params, emit, signal) {
+      await store.init()
+      const src = plainObject(params)
+      const result = await ai.reviewParagraphBoundaries({
+        title: typeof src.title === 'string' ? src.title : '',
+        boundaries: src.boundaries, force: src.force === true, ref: src.modelRef, signal,
+      })
+      emit('done', { type: 'done', value: result })
+    },
+
     async 'ai.inlineMath'(params, emit, signal) {
       await store.init()
       const src = plainObject(params)
@@ -475,6 +501,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       const src = plainObject(params)
       const result = await ai.visionLayout({
         signal,
+        docId: typeof src.docId === 'string' ? src.docId : undefined,
         title: typeof src.title === 'string' ? src.title : '',
         pages: Array.isArray(src.pages) ? src.pages : [],
         force: src.force === true,

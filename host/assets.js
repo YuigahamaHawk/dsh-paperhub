@@ -69,7 +69,7 @@ export function createHealthHandler({ store, pluginRoot, version }) {
       const payload = {
         ok: true,
         version,
-        hostRevision: 'visual-layout-v4',
+        hostRevision: 'layout-checkpoints-v1',
         inlineMathVersion: 1,
         documentCount: store.listDocs().length,
         pdfjs: pdfVersion,

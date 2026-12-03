@@ -21,6 +21,7 @@ import { createPdfRenderQueue, PDF_PAGE_TIMEOUT } from './pdf-render-queue.js'
 import { latexToMathML } from './latex.js'
 import { clamp, clsx } from './util.js'
 import { cropRegionCanvas } from './region-crop.js'
+import { pdfPointScrollTop, resolveReadingAnchor, visiblePdfPoint } from './source-anchors.js'
 
 const h = React.createElement
 
@@ -261,10 +262,11 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
     setFailure(null)
   }, [cacheKey])
   const hostRef = React.useRef(null)
-  React.useEffect(()=>{
-    reader.registerBlockEl?.(block.id,hostRef.current)
-    return()=>reader.registerBlockEl?.(block.id,null)
-  },[block.id,reader.registerBlockEl])
+  const register = reader.registerBlockEl
+  const setRegionElement = React.useCallback(element => {
+    hostRef.current = element
+    register?.(block.id, element)
+  }, [block.id, register])
   const [visible, setVisible] = React.useState(false)
 
   React.useEffect(() => {
@@ -322,7 +324,7 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
     'div',
     {
       className: clsx('dr-region', `dr-region-${variant}`),
-      ref: hostRef,
+      ref: setRegionElement,
       'data-block-id': block.id,
       'data-region': variant,
       'data-layout-source': block.layoutSource ?? 'extraction',
@@ -374,10 +376,12 @@ function PdfReflow({ content, reader, t }) {
   const figurePages = React.useMemo(() => new Set(Array.isArray(content?.figurePages) ? content.figurePages : []), [content])
   const totalPages = Math.max(1, Number(content?.pageCount) || pages.length)
   const totalBlocks = React.useMemo(() => pages.reduce((sum, page) => sum + (Array.isArray(page.blocks) ? page.blocks.length : 0), 0), [pages])
-  const [visibleBlocks, setVisibleBlocks] = React.useState(INITIAL_BLOCKS)
-  const rootRef = React.useRef(null)
+  // Include the saved block in the first commit so opening a late page never paints page one.
+  const [visibleBlocks, setVisibleBlocks] = React.useState(() => {
+    const anchor = resolveReadingAnchor(reader.blocks, reader.session?.ui, reader.doc?.progress)
+    return anchor ? Math.max(INITIAL_BLOCKS, anchor.index + BLOCK_BATCH) : INITIAL_BLOCKS
+  })
   const sentinelRef = React.useRef(null)
-  const registerBlockEl = reader.registerBlockEl
   const hasRegions = React.useMemo(
     () => pages.some((page) => Array.isArray(page.blocks) && page.blocks.some((block) => pdfRegionVariant(block) !== null)),
     [pages],
@@ -415,18 +419,7 @@ function PdfReflow({ content, reader, t }) {
     }
   }, [api, docId, hasRegions])
 
-  React.useEffect(() => {
-    const flat = pages.flatMap(page => page.blocks ?? [])
-    const locator = reader.doc?.progress?.locator
-    let at = flat.findIndex(block => block.id === locator || block.sourceIds?.includes(locator))
-    if (at < 0) {
-      const savedPage = Number(String(locator ?? '').match(/^p(\d+)/)?.[1])
-      if (savedPage) at = flat.findIndex(block => Number(block.page) >= savedPage)
-    }
-    setVisibleBlocks(Math.max(INITIAL_BLOCKS, at >= 0 ? at + BLOCK_BATCH : INITIAL_BLOCKS))
-  }, [docId])
-
-  React.useEffect(()=>{
+  React.useLayoutEffect(()=>{
     const id=reader.reflowRequest?.blockId
     if(!id)return
     const flat=pages.flatMap(page=>page.blocks??[]),at=flat.findIndex(block=>block.id===id||block.sourceIds?.includes(id))
@@ -452,25 +445,6 @@ function PdfReflow({ content, reader, t }) {
     }
     return { entries, hasMore }
   }, [pages, visibleBlocks])
-
-  // ParagraphBlock registers itself, but re-register the mounted set here as the batch grows
-  // so a block element is always known to the reader session (scroll / highlight geometry).
-  React.useEffect(() => {
-    const root = rootRef.current
-    if (root === null || typeof registerBlockEl !== 'function') return undefined
-    const registered = []
-    const nodes = root.querySelectorAll('[data-block-id]')
-    for (const node of nodes) {
-      const blockId = node.getAttribute('data-block-id')
-      if (typeof blockId === 'string' && blockId !== '') {
-        registerBlockEl(blockId, node)
-        registered.push(blockId)
-      }
-    }
-    return () => {
-      for (const blockId of registered) registerBlockEl(blockId, null)
-    }
-  }, [view.entries, registerBlockEl])
 
   React.useEffect(() => {
     const sentinel = sentinelRef.current
@@ -505,7 +479,7 @@ function PdfReflow({ content, reader, t }) {
 
   return h(
     'div',
-    { className: 'dr-reader-content dr-pdf-reflow', ref: rootRef },
+    { className: 'dr-reader-content dr-pdf-reflow' },
     view.entries.map((entry) =>
       entry.type === 'page'
         ? h(
@@ -564,6 +538,8 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   const [attempt, setAttempt] = React.useState(0)
   const [state, setState] = React.useState({ status: 'loading', error: null, pdf: null, mod: null, pageCount: 0, baseWidth: 612, baseHeight: 792 })
   const [sizes, setSizes] = React.useState(() => reader.session?.pdfSizes ?? {})
+  const extractedSizes = React.useMemo(() => new Map((content?.pages ?? [])
+    .filter(page => page?.width > 0 && page.height > 0).map(page => [page.n, page])), [content?.pages])
   const [availableWidth, setAvailableWidth] = React.useState(0)
   const savedView = React.useRef(reader.session?.ui.originalView)
   const restoring = React.useRef(Boolean(savedView.current))
@@ -573,6 +549,7 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   const rootRef = React.useRef(null)
   const pagesRef = React.useRef(new Map())
   const handleRef = React.useRef(null)
+  const zoomAnchor = React.useRef(null)
 
   const assets = React.useMemo(() => pdfAssetsFor(api), [api])
 
@@ -635,7 +612,7 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   }, [doc?.id, api, assets, attempt])
 
   // ----- measure the available width (fit width) -------------------------------------
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const element = rootRef.current
     if (element === null) return undefined
     const measure = () => setAvailableWidth(Math.max(0, Math.round(element.clientWidth)))
@@ -660,15 +637,25 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   const zoomBy = React.useCallback(
     (factor) => {
       const current = zoomMode === 'fit' ? fitScale : zoom
+      const next = clamp(current * factor, MIN_ZOOM, MAX_ZOOM)
+      if (next !== current) zoomAnchor.current = visiblePdfPoint(scrollRoot)
       setZoomMode('manual')
-      setZoom(clamp(current * factor, MIN_ZOOM, MAX_ZOOM))
+      setZoom(next)
     },
-    [zoomMode, fitScale, zoom],
+    [zoomMode, fitScale, zoom, scrollRoot],
   )
   const fitWidth = React.useCallback(() => {
+    if (scale !== fitScale) zoomAnchor.current = visiblePdfPoint(scrollRoot)
     setZoomMode('fit')
     setZoom(fitScale)
-  }, [fitScale])
+  }, [scale, fitScale, scrollRoot])
+
+  React.useLayoutEffect(() => {
+    const anchor = zoomAnchor.current
+    const element = anchor && pagesRef.current.get(anchor.page)
+    if (element && scrollRoot) scrollRoot.scrollTo({ top: pdfPointScrollTop(scrollRoot, element, anchor.y), behavior: 'instant' })
+    zoomAnchor.current = null
+  }, [scale, scrollRoot])
 
   const onSize = React.useCallback((pageNumber, width, height) => {
     if (!(width > 0) || !(height > 0)) return
@@ -766,27 +753,16 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   }, [state.status, scrollRoot, scale, reader.session, currentOriginalView])
 
   // ----- jump to a requested page (TOC / annotation focus) ---------------------------
-  const requestedPage = Number(pageRequest?.page)
-  const requestedNonce = pageRequest?.nonce
-  React.useEffect(() => {
-    if (state.status !== 'ready' || !Number.isFinite(requestedPage) || requestedPage < 1) return undefined
-    const run = () => {
-      const root = scrollRoot
-      const element = pagesRef.current.get(requestedPage)
-      if (root === null || root === undefined || element === null || element === undefined) return
-      try {
-        const rootRect = root.getBoundingClientRect()
-        const elementRect = element.getBoundingClientRect()
-        const top = root.scrollTop + (elementRect.top - rootRect.top) - 8
-        root.scrollTo({ top: Math.max(0, top), behavior: 'auto' })
-        setCurrentPage(requestedPage)
-      } catch {
-        /* ignore */
-      }
-    }
-    const timer = window.setTimeout(run, 60)
-    return () => window.clearTimeout(timer)
-  }, [state.status, requestedNonce, requestedPage, scrollRoot, scale])
+  const appliedPageRequest = React.useRef(null)
+  React.useLayoutEffect(() => {
+    const requestedPage = Number(pageRequest?.page)
+    if (state.status !== 'ready' || availableWidth <= 0 || !requestedPage || appliedPageRequest.current === pageRequest) return
+    const element = pagesRef.current.get(requestedPage)
+    if (!scrollRoot || !element) return
+    scrollRoot.scrollTo({ top: pdfPointScrollTop(scrollRoot, element, pageRequest.y), behavior: 'instant' })
+    setCurrentPage(requestedPage)
+    appliedPageRequest.current = pageRequest
+  }, [state.status, availableWidth, pageRequest, scrollRoot])
 
   if (state.status === 'loading') {
     return h('div', { className: 'dr-pdf-status' }, h(Spinner, { size: 20 }), h('div', { className: 'dr-pdf-status-text' }, t('reader.loading', 'Opening document…')))
@@ -821,7 +797,7 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
       'div',
       { className: 'dr-pdf-pages' },
       pageNumbers.map((pageNumber) => {
-        const size = sizes[pageNumber] ?? { width: baseWidth, height: baseHeight }
+        const size = sizes[pageNumber] ?? extractedSizes.get(pageNumber) ?? { width: baseWidth, height: baseHeight }
         return h(PdfPage, {
           key: pageNumber,
           pdf: state.pdf,

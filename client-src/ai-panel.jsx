@@ -4,7 +4,7 @@ import { Button, IconButton, Select } from './ui.jsx'
 import { IconBook, IconClose, IconGrid, IconQuote, IconSend, IconSpark, IconStop, IconTrash } from './icons.jsx'
 import { Markdown } from './markdown.jsx'
 import { canAskWithImage, decodeRoute, encodeRoute, modelRouteOptions, withCurrentRoute } from './model-routes.js'
-import { CHAT_FIGURE_LIMIT } from '../shared/chat-context.js'
+import { CHAT_FIGURE_LIMIT, focusedChatContext } from '../shared/chat-context.js'
 import { uid } from './util.js'
 
 const EMPTY_CHAT = []
@@ -126,11 +126,13 @@ export function AiPanel({ onClose }) {
           const entry = reader.media.find(item => item.id === source.id)
           const image = entry ? await reader.mediaImages?.image(entry).catch(() => '') : ''
           if (typeof image === 'string' && image.length <= CHAT_FIGURE_LIMIT && FIGURE_URL.test(image)) figureImage = image
-          else if (!signal.aborted) setFigureNotice(t('ai.figureUnavailable', 'The figure could not be attached. This answer uses its description.'))
+          else if (!signal.aborted) setFigureNotice(t('ai.figureUnavailable', 'The image could not be attached. The caption and available document text will be used.'))
         }
         signal.throwIfAborted()
         const context = source ? {
-          docId: doc.id, title: doc.title, text: quote, sourceKind: source.kind, figureImage,
+          docId: doc.id, title: doc.title, sourceKind: source.kind, figureImage,
+          ...focusedChatContext({ blocks: reader.blocks, toc: reader.toc, source, quote, question,
+            scope: contextMode, maxContextChars: ai.chat.maxContextChars }),
         } : reader.buildContext(summarize ? 'doc' : contextMode)
         result = await api.stream('ai.chat', { messages: history, modelRef, context }, {
           onDelta: delta => {
@@ -174,6 +176,12 @@ export function AiPanel({ onClose }) {
   const changeModel = value => actions.patchSettings({ ai: { active: { chat: decodeRoute(value) } } }, { immediate: true })
   const heading = askSource ? sourceHeading(askSource, t) : ''
   const modelLabel = modelOptions.find(option => option.value === selectedRoute)?.label
+  const scopeSelect = <Select className="dr-ai-scope" aria-label={t('ai.scope', 'Reading context')} value={contextMode}
+    options={[
+      { value: 'doc', label: t('ai.context.doc', 'Whole document') },
+      { value: 'section', label: t('ai.context.section', 'Current section') },
+    ]}
+    onChange={value => actions.patchSettings({ ai: { chat: { contextMode: value } } })} />
 
   return (
     <aside className="dr-aipanel" aria-label={t('ai.title', 'AI assistant')}>
@@ -226,6 +234,7 @@ export function AiPanel({ onClose }) {
               <strong>{heading}</strong>
               {askSource.text ? <span title={askSource.text}>{askSource.text}</span> : null}
             </div>
+            {scopeSelect}
             <IconButton size="sm" icon={<IconClose size={13} />} label={t('ai.removeSource', 'Remove source')}
               onClick={() => { setFigureNotice(''); reader.selectAskSource(null) }} />
           </div>
@@ -244,16 +253,9 @@ export function AiPanel({ onClose }) {
                 <Button variant="ghost" size="sm" disabled={busy} onClick={() => void send(sourcePrompt(askSource, t))}>
                   {sourcePrompt(askSource, t)}
                 </Button>
-                {askSource.kind === 'media' ? <span>{imageCapable ? t('ai.figureImage', 'Image and description') : t('ai.figureText', 'Description only')}</span> : null}
+                {askSource.kind === 'media' ? <span>{imageCapable ? t('ai.figureImage', 'Image + document text') : t('ai.figureText', 'Caption + document text')}</span> : null}
               </div>
-            ) : (
-              <Select className="dr-ai-scope" aria-label={t('ai.scope', 'Reading context')} value={contextMode}
-                options={[
-                  { value: 'doc', label: t('ai.context.doc', 'Whole document') },
-                  { value: 'section', label: t('ai.context.section', 'Current section') },
-                ]}
-                onChange={value => actions.patchSettings({ ai: { chat: { contextMode: value } } })} />
-            )}
+            ) : scopeSelect}
             {busy ? <button type="button" className="dr-chat-send is-stop" aria-label={t('ai.stop', 'Stop')} title={t('ai.stop', 'Stop')}
               onClick={() => controllerRef.current?.abort()}><IconStop size={16} /></button>
               : <button type="submit" className="dr-chat-send" aria-label={t('ai.send', 'Send')} title={t('ai.send', 'Send')}

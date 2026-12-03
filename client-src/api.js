@@ -3,6 +3,8 @@
 // The page is served by the DSH web carrier, so a same-origin fetch carries the authenticated
 // session cookie and reaches the exact Fetch routes registered by the host half. No AI key ever
 // reaches the browser, and no CORS is involved.
+import { CONTENT_REVISION } from './content-revision.js'
+import { restoreEmptyScanPages } from './scan-page.js'
 
 const RPC = '/api/dsh-reader/rpc'
 const UPLOAD = '/api/dsh-reader/upload'
@@ -78,6 +80,9 @@ export function createApi({ fetchImpl, recoveryDelays = [500, 1000, 2000, 5000, 
   }
 
   async function rpc(method, params = {}, options = {}) {
+    if (method === 'content.save' && !params.runId && params.content?.[CONTENT_REVISION] !== undefined) {
+      params = { ...params, expectedRevision: params.content[CONTENT_REVISION] }
+    }
     let response
     for(let attempt=0;;attempt++)try {
       response = await send(absolute(RPC), {
@@ -116,6 +121,14 @@ export function createApi({ fetchImpl, recoveryDelays = [500, 1000, 2000, 5000, 
       throw new ApiError(payload?.error?.code, payload?.error?.message ?? '阅读器后端返回失败', response.status)
     }
     ready()
+    const value = payload.value
+    if (typeof value?.revision === 'string') {
+      if ((method === 'library.get' || method === 'content.restore') && value.content) {
+        value.content = restoreEmptyScanPages(value.content)
+        value.content[CONTENT_REVISION] = value.revision
+      }
+      if (method === 'content.save' && params.content) params.content[CONTENT_REVISION] = value.revision
+    }
     return payload.value
   }
 

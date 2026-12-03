@@ -12,14 +12,15 @@ import { EpubContent } from './content-epub.jsx'
 import { PdfView } from './pdf-view.jsx'
 import { createTranslationService, TranslateBar } from './translate.jsx'
 import { translationEngineScope } from '../shared/translation-engines.js'
-import { outlineLevels } from './toc.js'
+import { outlineLevels, readingOutline } from './toc.js'
 import { AiPanel } from './ai-panel.jsx'
 import { HighlightLayer, SelectionToolbar } from './annotations.jsx'
 import { AnnotationsPanel } from './annotations-panel.jsx'
 import { Markdown } from './markdown.jsx'
 import { useInlineMath, inlineTranslationBlocks } from './inline-math.jsx'
 import { hasFailedVisualLayout } from './layout-pipeline.js'
-import { sourceOffset, collectSourceSegments } from './source-anchors.js'
+import { LayoutStatus } from './layout-status.jsx'
+import { sourceOffset, collectSourceSegments, resolveReadingAnchor, PDF_READING_LINE, visiblePdfPoint, pdfPointScrollTop, reflowBlockAtPdfPoint } from './source-anchors.js'
 import { applyStructureRefinement } from './refine.js'
 import {
   Button,
@@ -57,7 +58,7 @@ import {
   IconSpark,
   IconTextSize,
   IconTranslate,
-  Spinner,
+  IconStop,
 } from './icons.jsx'
 import { PAPER_THEMES, clamp, clsx, debounce, throttle, uid } from './util.js'
 
@@ -135,6 +136,14 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const contentRootRef = React.useRef(null)
   const [scrollRoot, setScrollRoot] = React.useState(null)
   const [contentRoot, setContentRoot] = React.useState(null)
+  const attachScrollRoot = React.useCallback(element => {
+    scrollRootRef.current = element
+    setScrollRoot(element)
+  }, [])
+  const attachContentRoot = React.useCallback(element => {
+    contentRootRef.current = element
+    setContentRoot(element)
+  }, [])
   const blockEls = React.useRef(new Map())
   const layoutListeners = React.useRef(new Set())
   const layoutNotifyQueued = React.useRef(false)
@@ -149,7 +158,8 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     return []
   }, [content])
 
-  const toc = React.useMemo(() => (Array.isArray(content?.toc) ? content.toc : []), [content])
+  const bookmarkTargets = React.useRef(new WeakMap())
+  const toc = React.useMemo(() => readingOutline(content, bookmarkTargets.current), [content])
   const media = React.useMemo(()=>buildMediaIndex(blocks),[blocks])
   const mediaImages = React.useMemo(() => doc?.id ? createMediaImages({ api, doc }) : null, [api, doc?.id, doc?.format])
   React.useEffect(() => () => mediaImages?.dispose(), [mediaImages])
@@ -340,9 +350,13 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       const root = scrollRootRef.current
       if (element === null || root === null) return false
       const targetTop = Math.max(0,root.scrollTop+element.getBoundingClientRect().top-root.getBoundingClientRect().top-(options.offset??84))
-      root.scrollTo({ top: targetTop, behavior: options.instant === true ? 'instant' : 'smooth' })
-      element.classList.add('dr-flash')
-      window.setTimeout(() => element.classList.remove('dr-flash'), 1300)
+      if (Math.abs(root.scrollTop - targetTop) >= 1) {
+        root.scrollTo({ top: targetTop, behavior: options.instant === true ? 'instant' : 'smooth' })
+      }
+      if (options.highlight !== false) {
+        element.classList.add('dr-flash')
+        window.setTimeout(() => element.classList.remove('dr-flash'), 1300)
+      }
       return true
     },
     [getBlockEl],
@@ -364,18 +378,39 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     [scrollToBlock],
   )
 
-  React.useEffect(()=>{
-    if(!reflowRequest)return
-    let frame=0
-    const attempt=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>scrollToBlock(reflowRequest.blockId,{instant:true,offset:reflowRequest.offset??84}))}
-    const stop=()=>setReflowRequest(null)
-    const unsubscribe=onLayoutChange(attempt),observer=new ResizeObserver(attempt)
-    if(contentRootRef.current)observer.observe(contentRootRef.current)
-    const root=scrollRootRef.current
-    for(const name of ['wheel','touchstart','pointerdown'])root?.addEventListener(name,stop,{passive:true})
-    const timeout=setTimeout(stop,8000);attempt()
-    return()=>{unsubscribe();observer.disconnect();cancelAnimationFrame(frame);clearTimeout(timeout);for(const name of ['wheel','touchstart','pointerdown'])root?.removeEventListener(name,stop)}
-  },[reflowRequest,scrollToBlock,onLayoutChange,contentRoot])
+  const highlightedRequest = React.useRef(null)
+  React.useLayoutEffect(() => {
+    if (!reflowRequest) return
+    let stopped = false
+    const align = () => {
+      if (stopped) return
+      const highlight = reflowRequest.highlight !== false && highlightedRequest.current !== reflowRequest
+      if (scrollToBlock(reflowRequest.blockId, { instant: true, offset: reflowRequest.offset ?? 84, highlight }) && highlight) {
+        highlightedRequest.current = reflowRequest
+      }
+    }
+    const stop = () => { stopped = true; setReflowRequest(null) }
+    const onKey = event => {
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) stop()
+    }
+    const unsubscribe = onLayoutChange(align)
+    const observer = new ResizeObserver(align)
+    if (contentRootRef.current) observer.observe(contentRootRef.current)
+    const root = scrollRootRef.current
+    const inputs = ['wheel', 'touchstart', 'pointerdown']
+    for (const name of inputs) root?.addEventListener(name, stop, { passive: true })
+    window.addEventListener('keydown', onKey)
+    const timeout = setTimeout(stop, 8000)
+    align()
+    return () => {
+      unsubscribe()
+      observer.disconnect()
+      stopped = true
+      clearTimeout(timeout)
+      for (const name of inputs) root?.removeEventListener(name, stop)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [reflowRequest, scrollToBlock, onLayoutChange])
 
   const moveBy = React.useCallback((direction) => {
     const root = scrollRootRef.current
@@ -754,7 +789,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
 
   // ----- scroll / progress / restore --------------------------------------------------
   const lastSectionRef = React.useRef(null)
-  const reflowPosition = React.useCallback(root => {
+  const reflowPosition = React.useCallback((root, readingLine = 140) => {
     const rootTop = root.getBoundingClientRect().top
     let locator = null
     let blockOffset = 0
@@ -762,7 +797,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       const element = blockEls.current.get(block.id)
       if (!element) continue
       const top = element.getBoundingClientRect().top
-      if (top - rootTop > 140) break
+      if (top - rootTop > readingLine) break
       locator = block.id
       blockOffset = rootTop - top
     }
@@ -830,36 +865,63 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     return()=>{for(const name of ['pointerdown','wheel','touchstart'])root.removeEventListener(name,takeControl)}
   },[scrollRoot,restored])
 
-  React.useEffect(() => {
-    if (restored || blocks.length === 0 || content === null) return undefined
+  React.useLayoutEffect(() => {
+    const root = scrollRootRef.current
+    if (!root || restored || loading || content === null) return
     if (mode === 'original' && session?.ui.originalView) {
       setRestored(true)
-      return undefined
+      return
     }
-    const timer = window.setTimeout(() => {
-      const root = scrollRootRef.current
-      if (root === null) return
-      const locator = session?.ui.locator === null ? null : session?.ui.locator ?? doc?.progress?.locator
-      if (mode === 'reflow' && locator && blocks.some(block => block.id === locator || block.sourceIds?.includes(locator))) {
-        setReflowRequest({blockId:locator,offset:session?.ui.blockOffset!==undefined?-session.ui.blockOffset:40,nonce:Date.now()});setRestored(true);return
-      }
-      if(session?.ui.mode===mode && typeof session?.ui.scrollTop==='number' && session.ui.scrollTop<=root.scrollHeight-root.clientHeight){
-        root.scrollTo({ top: session.ui.scrollTop, behavior: 'instant' });setRestored(true);return
-      }
-      if (typeof locator === 'string' && locator !== '' && scrollToBlock(locator, { instant: true, offset: 40 })) {
-        setRestored(true)
-        return
-      }
-      const savedPercent = doc?.progress?.percent ?? 0
-      if (savedPercent > 0.01) {
-        root.scrollTop = savedPercent * Math.max(0, root.scrollHeight - root.clientHeight)
-      }
-      setRestored(true)
-    }, 80)
-    return () => window.clearTimeout(timer)
-  }, [blocks, content, doc?.progress?.locator, doc?.progress?.percent, mode, restored, scrollToBlock, session])
+    if (blocks.length === 0 && mode === 'reflow') return
+    const ui = session?.ui
+    const anchor = mode === 'reflow' ? resolveReadingAnchor(blocks, ui, doc?.progress) : null
+    const max = Math.max(0, root.scrollHeight - root.clientHeight)
+    if (anchor) {
+      setReflowRequest({ blockId: anchor.blockId, offset: anchor.offset, highlight: false })
+    } else if (ui?.mode === mode && typeof ui.scrollTop === 'number' && ui.scrollTop <= max) {
+      root.scrollTop = ui.scrollTop
+    } else {
+      root.scrollTop = (ui?.percent ?? doc?.progress?.percent ?? 0) * max
+    }
+    setRestored(true)
+  }, [blocks, content, doc?.progress, loading, mode, restored, session])
 
   // ----- layout toggles --------------------------------------------------------------
+  function switchPdfView(next) {
+    const root = scrollRootRef.current
+    if (!root || next === mode) return
+    if (next === 'original') {
+      const { locator, blockOffset } = reflowPosition(root, PDF_READING_LINE + 1)
+      const block = blocks.find(item => item.id === locator) ?? blocks[0]
+      const rect = block?.sourceRect ?? block?.rect
+      const element = block && blockEls.current.get(block.id)
+      const height = element?.getBoundingClientRect().height
+      const fraction = height > 0 ? clamp((PDF_READING_LINE + blockOffset) / height, 0, 1) : 0
+      setReflowRequest(null)
+      setPageRequest(block?.page ? {
+        page: block.page,
+        y: Number.isFinite(rect?.y) ? clamp(rect.y + fraction * (rect.h ?? 0), 0, 1) : 0,
+        returnAnchor: { blockId: block.id, offset: element ? element.getBoundingClientRect().top - root.getBoundingClientRect().top : PDF_READING_LINE },
+      } : null)
+    } else {
+      // Read live page geometry at click time, including a just-finished wheel or keyboard scroll.
+      const point = visiblePdfPoint(root)
+      let anchor = pageRequest?.returnAnchor
+      if (anchor && point) {
+        const origin = root.querySelector(`.dr-pdf-page[data-page="${Number(pageRequest.page)}"]`)
+        if (!origin || Math.abs(root.scrollTop - pdfPointScrollTop(root, origin, pageRequest.y)) > 2) anchor = null
+      }
+      if (!anchor) {
+        const blockId = reflowBlockAtPdfPoint(content?.pages, point?.page ?? pageRequest?.page, point?.y ?? 0)
+        if (blockId) anchor = { blockId, offset: PDF_READING_LINE }
+      }
+      setReflowRequest(anchor ? { ...anchor, highlight: false } : null)
+      setPageRequest(null)
+    }
+    setMode(next)
+    setRestored(true)
+  }
+
   const toggleLeftPanel = React.useCallback(() => {
     setLeftOpen(!leftOpen)
     actions.patchSettings({ ui: { sidebarOpen: !leftOpen } })
@@ -1107,11 +1169,9 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         h('div', { className: 'dr-header-spacer' }),
         doc?.format === 'pdf' && state.layoutProgress
           ? h(IconButton, {
-              icon: state.layoutProgress ? h(Spinner, { size: 16 }) : h(IconSpark, { size: 17 }),
-              label:
-                state.layoutProgress ? (state.layoutProgress.stage==='local-parser'?localParserLabel:t('reader.visualRunning', 'AI visual layout')) + ` ${state.layoutProgress.done}/${state.layoutProgress.total}` : t('reader.visualRun', 'Rebuild AI visual layout (bypass layout cache)'),
-              active: !!state.layoutProgress,
-              onClick: () => state.layoutProgress ? actions.cancelLayout?.() : actions.rerunVisionLayout?.(),
+              icon: h(IconStop, { size: 16 }),
+              label: t('reader.visualCancel','Stop layout and keep completed pages'),
+              onClick: actions.cancelLayout,
             })
           : null,
         doc?.format === 'pdf' && state.layoutProgress
@@ -1120,10 +1180,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         doc?.format === 'pdf'
           ? h(SegmentedControl, {
               value: mode,
-              onChange: (next) => {
-                setMode(next)
-                setRestored(true)
-              },
+              onChange: switchPdfView,
               options: [
                 { value: 'reflow', label: t('reader.reflow', 'Reflow'), icon: h(IconBook, { size: 13 }) },
                 { value: 'original', label: t('reader.original', 'Original'), icon: h(IconList, { size: 13 }) },
@@ -1257,9 +1314,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       ),
       mediaPreview ? h(MediaPreview,{key:mediaPreview.blockId,request:mediaPreview,onClose:()=>setMediaPreview(null)}) : null,
       doc?.format === 'pdf' && !state.layoutProgress
-        ? h('div', { className: clsx('dr-layout-status', content?.visionLayoutStatus === 'partial' && 'is-partial'), role: 'status', title: (content?.pages ?? []).some(page => page.vision?.request) ? t('reader.visualReceipt', 'Saved layout results are reused when reopening. Recorded route: {model}. Image requests during generation: {count}.', { model: content.visionLayoutModel ?? '', count: content.pages.reduce((sum, page) => sum + (page.vision?.request?.attempts ?? 0), 0) }) : undefined },
-          content?.visionLayoutStatus === 'complete' ? `${content.parser?.engine==='mineru' && !content.pages?.some(page=>page.vision?.engine==='vision')?t('parser.complete','Local structure parsing complete'):t('reader.visualComplete', 'AI visual layout complete')} · ${content.visionLayoutPages}/${content.pageCount} ${t('reader.visualPages', 'Visual pages')} · ${content.visionLayoutModel ?? ''}` : content?.visionLayoutStatus === 'partial' ? t('reader.visualPartial', 'Some pages failed. Completed pages are saved. Use Retry layout in More.') : t('reader.visualPending', 'Preparing AI visual layout…'),
-        ) : null,
+        ? h(LayoutStatus,{key:doc.id,content,t,onResume:actions.resumeVisionLayout}) : null,
       // ----- stage -------------------------------------------------------------------
       h(
         'div',
@@ -1304,10 +1359,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
             'div',
             {
               className: 'dr-reader-scroll',
-              ref: (element) => {
-                scrollRootRef.current = element
-                setScrollRoot(element)
-              },
+              ref: attachScrollRoot,
               onMouseUp: handleSelectionFromDom,
               onKeyUp: handleSelectionFromDom,
             },
@@ -1315,10 +1367,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
               'div',
               {
                 className: clsx('dr-reader-scroll-inner', appearance.wideMode === true && 'is-wide'),
-                ref: (element) => {
-                  contentRootRef.current = element
-                  setContentRoot(element)
-                },
+                ref: attachContentRoot,
               },
               loading === true || content === null
                 ? h(

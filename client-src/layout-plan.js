@@ -1,6 +1,7 @@
 import { validateInlineMath } from '../shared/inline-math.js'
 
 export const LAYOUT_PLAN_VERSION = 6
+export const PARAGRAPH_BOUNDARY_PLAN_VERSION = 7
 
 const TEXTUAL = new Set(['paragraph', 'list', 'caption', 'heading'])
 const FLOATS = new Set(['figure', 'table', 'algorithm', 'code', 'listing', 'caption', 'footnote', 'artifact'])
@@ -140,43 +141,20 @@ export function restoreParagraphFlow(content) {
   return { ...content, pages }
 }
 
-export function applyLayoutPlan(content, plan, { inferContinuations = false, paragraphsOnly = false, failedPages = [] } = {}) {
-  const source = restoreParagraphFlow(content)
-  if (!Array.isArray(source?.pages)) return { content, merged: 0, captions: 0, windows: 0 }
-  const pages = source.pages.map(page => ({ ...page, blocks: (page.blocks ?? []).map(block => ({ ...block })) }))
-  const windows = Array.isArray(plan?.windows) ? plan.windows.filter(window => window && !window.error) : []
-  const byId = new Map(pages.flatMap(page => page.blocks.map(block => [block.id, block])))
-  const paired = new Set(pages.flatMap(page => page.blocks.map(block => block.captionId).filter(Boolean)))
-  let captionCount = 0
-  if (!paragraphsOnly) for (const window of windows) {
-    for (const id of window.demoteCaptions ?? []) {
-      const block = byId.get(id)
-      if (block?.kind === 'caption' && !paired.has(id)) block.kind = 'paragraph'
-    }
-    for (const id of window.captions ?? []) {
-      const block = byId.get(id)
-      if (block && ['paragraph', 'caption'].includes(block.kind) && !(window.demoteCaptions ?? []).includes(id)) {
-        block.kind = 'caption'
-        captionCount++
-      }
-    }
-  }
-
-  const unavailable = new Set(failedPages.map(Number))
-  const entries = new Map(), edges = new Map(), removed = new Set(), changed = new Set()
+function scanParagraphFlow(pages, inferContinuations, unavailable) {
+  const entries = new Map(), edges = new Map(), pageNumbers = []
   let previous = null, interrupted = false, previousPage = null
   for (const [pageIndex, page] of pages.entries()) {
     if (previousPage !== null && Number(page.n) !== previousPage + 1) previous = null
     previousPage = Number(page.n)
-    if (page.layoutFailed || unavailable.has(previousPage) || !page.blocks.length) {
+    if (page.layoutFailed || unavailable.has(previousPage) || !page.blocks?.length) {
       previous = null
       continue
     }
     const floats = page.blocks.filter(block => FLOATS.has(visualKind(block)) && block.visionGenerated).map(mediaRect).filter(Boolean)
     for (const block of page.blocks) {
       if (inferContinuations && isPageNumber(block)) {
-        removed.add(block.id)
-        changed.add(pageIndex)
+        pageNumbers.push({ id: block.id, pageIndex })
         interrupted = true
         continue
       }
@@ -196,15 +174,79 @@ export function applyLayoutPlan(content, plan, { inferContinuations = false, par
       interrupted = false
     }
   }
+  return { entries, edges, pageNumbers }
+}
 
+function localContinuation({ left, right, interrupted }, pages) {
+  if (!interrupted || hasIndent(right.block)) return false
+  if (continuesSentence(left.block.text.trimEnd(), right.block.text.trimStart())) return true
+  const nearby = [...pages[left.pageIndex].blocks, ...pages[right.pageIndex].blocks].filter(block => block.kind === 'paragraph')
+  return continuesIndentedFlow(left.block, right.block, nearby) ? true : null
+}
+
+// A page arriving out of order can only unlock the boundary on either side,
+// including a run of ready pages containing only floats or page numbers.
+export function paragraphBoundaries(pages, unavailable, pageIndex) {
+  if (pageIndex !== undefined) {
+    const floating = index => {
+      const page = pages[index]
+      return page && !page.layoutFailed && !unavailable.has(Number(page.n)) && page.blocks?.length &&
+        page.blocks.every(block => FLOATS.has(visualKind(block)) || isPageNumber(block))
+    }
+    let start = pageIndex - 1, end = pageIndex + 1
+    while (floating(start)) start--
+    while (floating(end)) end++
+    pages = pages.slice(Math.max(0, start), end + 1)
+  }
+  const { edges } = scanParagraphFlow(pages, true, unavailable)
+  return [...edges.values()].flatMap(edge => {
+    const { left, right } = edge
+    if (left.pageIndex === right.pageIndex || localContinuation(edge, pages) !== null) return []
+    const fromPage = Number(pages[left.pageIndex].n), toPage = Number(pages[right.pageIndex].n)
+    return [{
+      leftId: left.block.id, rightId: right.block.id,
+      evidence: {
+        id: `p${fromPage}-p${toPage}`, fromPage, toPage,
+        tail: left.block.text.trimEnd().slice(-600), head: right.block.text.trimStart().slice(0, 600),
+      },
+    }]
+  })
+}
+
+export function applyLayoutPlan(content, plan, { inferContinuations = false, paragraphsOnly = false, failedPages = [], boundaryJoins } = {}) {
+  const source = restoreParagraphFlow(content)
+  if (!Array.isArray(source?.pages)) return { content, merged: 0, captions: 0, windows: 0 }
+  const pages = source.pages.map(page => ({ ...page, blocks: (page.blocks ?? []).map(block => ({ ...block })) }))
+  const windows = Array.isArray(plan?.windows) ? plan.windows.filter(window => window && !window.error) : []
+  let captionCount = 0
+  if (!paragraphsOnly && windows.length) {
+    const byId = new Map(pages.flatMap(page => page.blocks.map(block => [block.id, block])))
+    const paired = new Set(pages.flatMap(page => page.blocks.map(block => block.captionId).filter(Boolean)))
+    for (const window of windows) {
+      for (const id of window.demoteCaptions ?? []) {
+        const block = byId.get(id)
+        if (block?.kind === 'caption' && !paired.has(id)) block.kind = 'paragraph'
+      }
+      for (const id of window.captions ?? []) {
+        const block = byId.get(id)
+        if (block && ['paragraph', 'caption'].includes(block.kind) && !(window.demoteCaptions ?? []).includes(id)) {
+          block.kind = 'caption'
+          captionCount++
+        }
+      }
+    }
+  }
+
+  const { entries, edges, pageNumbers } = scanParagraphFlow(pages, inferContinuations, new Set(failedPages.map(Number)))
+  const removed = new Set(pageNumbers.map(({ id }) => id))
+  const changed = new Set(pageNumbers.map(({ pageIndex }) => pageIndex))
   const accepted = new Map()
   const accept = edge => accepted.set(edge.right.block.id, edge.left.block.id)
   if (inferContinuations) for (const edge of edges.values()) {
-    if (!edge.interrupted) continue
-    const left = edge.left.block, right = edge.right.block
-    if (hasIndent(right)) continue
-    const nearby = [...pages[edge.left.pageIndex].blocks, ...pages[edge.right.pageIndex].blocks].filter(block => block.kind === 'paragraph')
-    if (continuesSentence(left.text.trimEnd(), right.text.trimStart()) || continuesIndentedFlow(left, right, nearby)) accept(edge)
+    const { left, right } = edge
+    const local = localContinuation(edge, pages)
+    if (local === true || (local === null && left.pageIndex !== right.pageIndex &&
+      boundaryJoins?.get(right.block.id) === left.block.id)) accept(edge)
   }
   for (const window of windows) for (const group of window.groups ?? []) {
     if (!Array.isArray(group)) continue

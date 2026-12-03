@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { outlineLevels, remapPdfBookmarks } from '../client-src/toc.js'
+import { outlineLevels, readingOutline, remapPdfBookmarks } from '../client-src/toc.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
 
 test('flat scientific headings show decimal, IEEE and appendix nesting', () => {
@@ -37,4 +37,57 @@ test('PDF bookmarks recover exact headings on the same page after reflow', () =>
   ])
   const result = applyVisionLayout({ ...content, pages: [newPage], toc: remapped }, { pages: [] })
   assert.deepEqual(result.content.toc, remapped)
+})
+
+test('opening a cached PDF resolves each bookmark to its unique printed line owner', () => {
+  const sourceBlocks = [
+    { id: 'first', kind: 'paragraph', text: 'Overview of the chapter.' },
+    { id: 'th', kind: 'paragraph', text: 'Theoretical model' },
+    { id: 'ex', kind: 'paragraph', text: 'Experimental setup' },
+  ]
+  const page = { n: 2, sourceBlocks, blocks: [
+    sourceBlocks[0],
+    { id: 'g1', kind: 'heading', text: 'Theoretical model This section introduces the model.', sourceIds: ['th', 'body1'] },
+    { id: 'g2', kind: 'paragraph', text: 'Experimental setup Four tasks were evaluated.', sourceIds: ['ex', 'body2'] },
+  ] }
+  const toc = sourceBlocks.slice(1).map((block, i) => ({ id: 'pdf-toc-' + i, title: block.text, page: 2, level: 3, blockId: 'first' }))
+  const content = { pages: [page], toc: [...toc, { id: 'custom', title: 'Saved place', blockId: 'first' }] }
+  const cache = new WeakMap()
+  assert.deepEqual(readingOutline(content, cache).map(entry => entry.blockId), ['g1', 'g2', 'first'])
+  assert.deepEqual(readingOutline(content, cache).map(entry => entry.blockId), ['g1', 'g2', 'first'])
+  assert.deepEqual(content.toc.map(entry => entry.blockId), ['first', 'first', 'first'])
+
+  // A second physical occurrence is ambiguous even if one is inside a heading.
+  const ambiguous = { ...page, sourceBlocks: [...sourceBlocks, { ...sourceBlocks[1], id: 'repeat' }] }
+  assert.equal(readingOutline({ ...content, pages: [ambiguous] }, cache)[0].blockId, 'first')
+})
+
+test('a complete native bookmark line and a type-size change separate the title from body source IDs', () => {
+  const source = [
+    { id: 'title', kind: 'paragraph', text: 'Experimental setup', fontSize: 11, sourceRect: { x: 0.1, y: 0.2, w: 0.5, h: 0.02 } },
+    { id: 'line-1', kind: 'paragraph', text: 'We ran', fontSize: 10, sourceRect: { x: 0.1, y: 0.24, w: 0.5, h: 0.02 } },
+    { id: 'line-2', kind: 'paragraph', text: 'four tasks.', fontSize: 10, sourceRect: { x: 0.1, y: 0.27, w: 0.5, h: 0.02 } },
+  ]
+  const bookmark = { id: 'pdf-toc-1', page: 2, title: source[0].text, level: 3 }
+  const reflow = (candidates, toc, extras = {}) => {
+    const content = { pages: [{ n: 2, sourceBlocks: candidates, blocks: candidates }], toc }
+    const group = { ids: ['title', 'line-1', 'line-2'], kind: 'paragraph', ...extras }
+    return applyVisionLayout(content, { pages: [{ n: 2, textBlocks: [group] }] }).content.pages[0].blocks
+  }
+  for (const kind of ['paragraph', 'heading']) {
+    const result = reflow(source, [bookmark], { kind })
+    assert.deepEqual(result.map(b => [b.kind, b.text, b.sourceIds]), [
+      ['heading', 'Experimental setup', ['title']], ['paragraph', 'We ran four tasks.', ['line-1', 'line-2']],
+    ])
+    assert.equal(result[0].level, 3)
+    assert.deepEqual(result.map(b => b.sourceRects.length), [1, 2])
+  }
+  const unsplit = result => assert.deepEqual(result[0].sourceIds, ['title', 'line-1', 'line-2'])
+  unsplit(reflow(source, [{ ...bookmark, title: 'Experimental' }]))
+  unsplit(reflow(source, [{ ...bookmark, page: 3 }]))
+  unsplit(reflow(source, [{ ...bookmark, id: 'toc-from-parser' }]))
+  unsplit(reflow(source, [bookmark, { ...bookmark, id: 'pdf-toc-2' }]))
+  unsplit(reflow([...source, { ...source[0], id: 'repeat' }], [bookmark]))
+  unsplit(reflow(source.map(b => ({ ...b, fontSize: 10 })), [bookmark]))
+  unsplit(reflow(source, [bookmark], { parserSpans: [{ type: 'equation_inline', content: 'x' }] }))
 })

@@ -31,17 +31,12 @@ const HEADING_TAGS = { 1: 'h1', 2: 'h2', 3: 'h3', 4: 'h4', 5: 'h5', 6: 'h6' }
 export function ParagraphBlock({ block, className }) {
   const reader = useReader()
   const { t, translate, settings } = reader
-  const elementRef = React.useRef(null)
   const blockId = block?.id ?? ''
   const entry = useTranslationEntry(translate, blockId)
   const mathRecord = block ? reader.inlineMath?.record(block) : null
 
-  React.useEffect(() => {
-    const element = elementRef.current
-    if (element === null || blockId === '') return undefined
-    reader.registerBlockEl?.(blockId, element)
-    return () => reader.registerBlockEl?.(blockId, null)
-  }, [blockId, reader])
+  const register = reader.registerBlockEl
+  const elementRef = React.useCallback(element => register?.(blockId, element), [blockId, register])
 
   if (block === null || block === undefined) return null
   const translateEnabled = translate !== null && translate !== undefined && translate.enabled === true

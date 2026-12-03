@@ -5,6 +5,7 @@ import {zipStored} from '../shared/zip-writer.js'
 import {sanitizeMathElement} from '../shared/mathml.js'
 import {findInBlocks} from '../shared/document-search.js'
 import {shellRenderHealth} from '../shared/render-health.js'
+import {resolveReadingAnchor, reflowBlockAtPdfPoint, pdfPointScrollTop, visiblePdfPoint} from '../client-src/source-anchors.js'
 
 test('saved tabs discard duplicates, missing documents and invalid ids and bound open sessions',()=>{
  assert.deepEqual(normalizeTabs(['a','b','a','missing',null],['a','b']),['a','b'])
@@ -16,6 +17,39 @@ test('closing the active tab selects its neighbor; closing another preserves the
  assert.deepEqual(closeTab(['a'],'a','a'),{tabs:[],nextId:null})
  assert.deepEqual(closeTab(['a','b','c'],'a','c'),{tabs:['b','c'],nextId:'c'})
  assert.deepEqual(moveTab(['a','b','c'],'c','a'),['c','a','b'])
+})
+
+test('first PDF batch and opening scroll resolve the same reading anchor after reflow', () => {
+ const blocks = [{id:'a',page:1}, {id:'joined',page:4,sourceIds:['p4-old']}, {id:'b',page:5}]
+ const saved = {locator:'a'}
+ assert.deepEqual(resolveReadingAnchor(blocks, {}, saved), {index:0,blockId:'a',offset:40})
+ assert.deepEqual(resolveReadingAnchor(blocks, {locator:'p4-old',blockOffset:20}, saved), {index:1,blockId:'joined',offset:-20})
+ assert.deepEqual(resolveReadingAnchor(blocks, {locator:'p4-removed',blockOffset:150}, saved), {index:1,blockId:'joined',offset:40})
+ assert.equal(resolveReadingAnchor(blocks, {locator:null,scrollTop:0}, saved), null)
+ assert.equal(resolveReadingAnchor(blocks, {}, {locator:'removed-epub-block'}), null)
+})
+
+test('switching an original PDF page back to reflow follows its source region, including merged blocks', () => {
+ const first = {id:'start', page:1, sourceIds:['tail'], sourceRect:{y:0.8, h:0.1}}
+ const tail = {id:'tail', page:2, sourceRect:{y:0.05, h:0.16}}
+ const figure = {id:'figure', page:2, rect:{y:0.55, h:0.25}}
+ const pages = [{n:1,blocks:[first]}, {n:2,flowBaseBlocks:[tail,figure],blocks:[figure]}, {n:3,blocks:[{id:'legacy'}]}]
+ assert.equal(reflowBlockAtPdfPoint(pages,2,0.14), 'start')
+ assert.equal(reflowBlockAtPdfPoint(pages,2,0.72), 'figure')
+ assert.equal(reflowBlockAtPdfPoint(pages,2,0.48), 'figure')
+ assert.equal(reflowBlockAtPdfPoint(pages,3,0.50), 'legacy')
+ assert.equal(reflowBlockAtPdfPoint(pages,4,0.50), null)
+})
+
+test('original PDF zoom keeps the same physical point under the reading line and clamps document edges', () => {
+ const page = {dataset:{page:'9'},getBoundingClientRect:()=>({top:-216,bottom:584,height:800})}
+ const root = {scrollTop:2400,scrollHeight:6000,clientHeight:640,getBoundingClientRect:()=>({top:100}),querySelectorAll:()=>[page]}
+ const point = visiblePdfPoint(root)
+ assert.deepEqual(point, {page:9,y:0.5})
+ assert.equal(pdfPointScrollTop(root,page,point.y),2400)
+ const resized = {getBoundingClientRect:()=>({top:784,bottom:1984,height:1200})}
+ assert.equal(pdfPointScrollTop(root,resized,point.y),3600)
+ assert.equal(pdfPointScrollTop({...root,scrollHeight:3000},resized,point.y),2360)
 })
 test('EPUB archive starts with uncompressed mimetype and writes Unicode names and valid offsets',()=>{
  const data=zipStored([['mimetype','application/epub+zip'],['目录.xhtml','123456789']]),view=new DataView(data.buffer)

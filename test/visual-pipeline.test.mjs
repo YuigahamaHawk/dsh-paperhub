@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runVisualLayout } from '../client-src/layout-pipeline.js'
+import { hasOnlyParagraphReviewFailures, runVisualLayout } from '../client-src/layout-pipeline.js'
 import { applyVisionLayout, VISION_LAYOUT_VERSION } from '../client-src/vision-layout.js'
 import { constrainMediaCaptions } from '../client-src/layout-captions.js'
+import { CONTENT_REVISION } from '../client-src/content-revision.js'
 import { validateVisionPage } from '../shared/vision-contract.js'
 import { visionPageNumbers } from '../client-src/vision-render.js'
+import { hasScanBodyInk, restoreEmptyScanPages } from '../client-src/scan-page.js'
 import { ReaderStore } from '../host/store.js'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -14,13 +16,17 @@ function document(count = 3) {
   return { kind: 'pdf', pageCount: count, pages: Array.from({length: count}, (_, index) => ({ n: index + 1, blocks: [{id:`p${index + 1}`,kind:'paragraph',text:`Page ${index + 1} complete paragraph.`}] })) }
 }
 const renderPages = async ({pageNumbers, onPage}) => { for (const n of pageNumbers) await onPage({n, candidates:[{id:`p${n}`}], imageBase64:'test'}) }
+function legacyRpc(method) {
+  if (method === 'content.beginLayout') throw Object.assign(new Error('Unknown reader method'), { code: 'unknown-method' })
+  return {}
+}
 function apiFixture(failedPages = new Set()) {
   const calls=[], saves=[]
   return { calls,saves,
-    rpc: async (method,params) => { if(method === 'content.save') saves.push(structuredClone(params.content)); return {} },
+    rpc: async (method,params) => { if(method === 'content.save') saves.push(structuredClone(params.content)); return legacyRpc(method) },
     stream: async (method,params) => {
       calls.push({method,params})
-      if(method === 'ai.layoutPlan') return {windows:params.windows.map(window=>({id:window.id,groups:[]})),model:'test'}
+      if(method === 'ai.paragraphBoundaries') return {decisions:params.boundaries.map(({id})=>({id,decision:'separate'})),model:'test'}
       const n=params.pages[0].n
       await new Promise(resolve=>setTimeout(resolve, n === 1 ? 12 : 1))
       return {model:'test', pages:[failedPages.has(n) ? {n,error:'network unavailable'} : {n,regions:[],captionFixes:[],textBlocks:[{ids:[`p${n}`],kind:'paragraph'}]}]}
@@ -30,6 +36,48 @@ function apiFixture(failedPages = new Set()) {
 
 test('all pages are eligible, including pages without heuristic figure hints', () => {
   assert.equal(visionPageNumbers(document(41)).length,41)
+})
+
+test('an empty cached visual reply for an inked scan preserves the full PDF page and can be retried', async () => {
+  const content = { kind:'pdf', pageCount:1, pages:[{n:1, sourceBlocks:[], blocks:[]}] }
+  const api = apiFixture()
+  let calls = 0
+  api.stream = async () => { calls++; return { pages: [{ n:1, cached:true, regions:[], textBlocks:[] }] } }
+  const pixels = new Uint8Array(100 * 100)
+  for (let y = 20; y < 80; y += 5) pixels.fill(1, y * 100 + 5, y * 100 + 90)
+  const ink = { width:100, height:100, pixels }
+  const renderPages = async ({onPage}) => onPage({ n:1, candidates:[], imageBase64:'test' }, ink)
+  const result = await runVisualLayout({api, doc:{id:'scan'}, content, renderPages})
+  assert.equal(result.complete, false)
+  assert.equal(result.errors[0].stage, 'validation')
+  assert.deepEqual(result.content.pages[0].blocks.map(b => b.kind), ['pageFigure'])
+  assert.equal(result.content.pages[0].layoutFailed, true)
+  assert.equal(calls, 1)
+  pixels.fill(0)
+  pixels.fill(1, 0, 100)
+  pixels.fill(1, 98 * 100 + 45, 98 * 100 + 52)
+  assert.equal(hasScanBodyInk(ink), false)
+  const blank = await runVisualLayout({api, doc:{id:'scan'}, content, renderPages})
+  assert.equal(blank.complete, true)
+  assert.deepEqual(blank.errors, [])
+  assert.equal(calls, 2)
+})
+
+test('old completed, source-less scans display the original without changing persisted success or duplicating merged paragraphs', () => {
+  const content = { kind:'pdf', visionLayoutStatus:'complete', pages:[
+    {n:1, blocks:[], sourceBlocks:[], width:600, height:800},
+    {n:2, blocks:[], sourceBlocks:[{id:'continued', text:'source'}]},
+    {n:3, blocks:[], flowBaseBlocks:[{id:'joined', text:'continued elsewhere'}]},
+    {n:4, blocks:[{id:'original', kind:'pageFigure'}]},
+  ] }
+  const shown = restoreEmptyScanPages(content)
+  assert.deepEqual(shown.pages[0].blocks[0].rect, {x:0,y:0,w:1,h:1})
+  assert.equal(shown.pages[0].blocks[0].kind, 'pageFigure')
+  assert.equal(shown.pages[0].layoutFailed, undefined)
+  assert.equal(shown.visionLayoutStatus, 'complete')
+  assert.deepEqual(content.pages[0].blocks, [])
+  for (const i of [1,2,3]) assert.equal(shown.pages[i], content.pages[i])
+  assert.equal(restoreEmptyScanPages(shown), shown)
 })
 test('disk layout cache preserves visual boxes, paragraph groups and formula data',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'reader-layout-cache-'))
@@ -41,24 +89,194 @@ test('disk layout cache preserves visual boxes, paragraph groups and formula dat
     }
   } finally {await rm(dir,{recursive:true,force:true})}
 })
-test('out-of-order model completions preserve both pages and semantic work runs last',async()=>{
-  const api=apiFixture();const content=document(3)
-  const result=await runVisualLayout({api,doc:{id:'doc'},content,renderPages})
-  assert.equal(result.complete,true)
-  assert.ok(result.content.pages.every(page=>page.vision.version===VISION_LAYOUT_VERSION))
-  assert.deepEqual(result.content.pages.map(page=>page.blocks[0].text),content.pages.map(page=>page.blocks[0].text))
-  assert.equal(api.calls.at(-1).method,'ai.layoutPlan')
-  assert.ok(api.saves.some(content=>content.pages[1].vision && !content.pages[0].vision),'first completed page is published immediately')
+test('visual calls are bounded and ready boundaries are reviewed while an unrelated page is still running', { timeout: 3000 }, async () => {
+  const api = apiFixture()
+  const content = document(7)
+  const original = api.stream
+  let releasePageOne, releaseFirstWave, seeReview
+  const pageOne = new Promise(resolve => { releasePageOne = resolve })
+  const firstWave = new Promise(resolve => { releaseFirstWave = resolve })
+  const earlyReview = new Promise(resolve => { seeReview = resolve })
+  let active = 0, peak = 0
+  api.stream = async (method, params) => {
+    if (method === 'ai.paragraphBoundaries') {
+      if (params.boundaries.some(boundary => boundary.id === 'p2-p3')) seeReview(api.saves.at(-1))
+      return original(method, params)
+    }
+    active++
+    peak = Math.max(peak, active)
+    if (active === 4) releaseFirstWave()
+    try {
+      await firstWave
+      if (params.pages[0].n === 1) await pageOne
+      return await original(method, params)
+    } finally {
+      active--
+    }
+  }
+  const run = runVisualLayout({ api, doc: { id: 'doc' }, content, renderPages })
+  const snapshot = await earlyReview
+  releasePageOne()
+  const result = await run
+  assert.equal(peak, 4)
+  assert.equal(snapshot.pages[0].vision, undefined)
+  assert.ok(snapshot.pages[1].vision && snapshot.pages[2].vision)
+  assert.equal(result.complete, true)
+  assert.ok(result.content.pages.every(page => page.vision.version === VISION_LAYOUT_VERSION))
+  assert.deepEqual(result.content.pages.map(page => page.blocks[0].text), content.pages.map(page => page.blocks[0].text))
+  assert.equal(api.calls.filter(call => call.method === 'ai.visionLayout' && call.params.pages.length === 1).length, content.pages.length)
 })
 test('failed pages are never complete, and retry requests only unfinished pages',async()=>{
   const failed=new Set([2]);const api=apiFixture(failed)
-  const first=await runVisualLayout({api,doc:{id:'doc'},content:document(3),renderPages})
+  const first=await runVisualLayout({api,doc:{id:'doc'},content:document(5),renderPages})
   assert.equal(first.complete,false);assert.equal(first.content.visionLayoutStatus,'partial')
   assert.equal(first.content.pages[1].vision,undefined)
+  const reviewed = api.calls.filter(call => call.method === 'ai.paragraphBoundaries').flatMap(call => call.params.boundaries.map(({ id }) => id))
+  assert.deepEqual(reviewed.sort(), ['p3-p4', 'p4-p5'])
   failed.clear();api.calls.length=0
   const second=await runVisualLayout({api,doc:{id:'doc'},content:first.content,renderPages})
   assert.equal(second.complete,true)
   assert.deepEqual(api.calls.filter(call=>call.method==='ai.visionLayout').map(call=>call.params.pages[0].n),[2])
+})
+test('an individual raster failure leaves later pages eligible for layout and review', async () => {
+  const api = apiFixture()
+  const result = await runVisualLayout({ api, doc: { id: 'doc' }, content: document(4), renderPages: async ({ pageNumbers, onPage, onPageError }) => {
+    for (const n of pageNumbers) {
+      if (n === 2) onPageError(n, new Error('Raster failed'))
+      else await onPage({ n })
+    }
+  } })
+  assert.equal(result.complete, false)
+  assert.deepEqual(result.errors.map(({ page, stage, message }) => ({ page, stage, message })), [{ page: 2, stage: 'render', message: 'Raster failed' }])
+  assert.deepEqual(api.calls.filter(call => call.method === 'ai.paragraphBoundaries').flatMap(call => call.params.boundaries.map(({ id }) => id)), ['p3-p4'])
+  assert.equal(result.content.visionLayoutPages, 3)
+})
+test('a failed page write is reported separately from a model failure',async()=>{
+  const api=apiFixture(new Set([3]))
+  const rpc=api.rpc
+  api.rpc=async(method,params)=>{
+    if(method==='content.save' && params.content.pages[1].vision)throw new Error('write failed')
+    return rpc(method,params)
+  }
+  const timings=[]
+  const result=await runVisualLayout({api,doc:{id:'doc'},content:document(3),renderPages,onPageTiming:timing=>timings.push(timing)})
+  assert.deepEqual(result.errors.map(({page,stage})=>[page,stage]),[[2,'save'],[3,'vision']])
+  assert.deepEqual(timings.sort((a,b)=>a.page-b.page).map(t=>t.outcome),['ok','save','vision'])
+  assert.ok(timings.every(t=>t.requestMs>=0 && t.queueMs>=0))
+})
+
+test('page checkpoints carry one page and current indexes; the completed document is saved once', async () => {
+  const api = apiFixture(), content = document(3)
+  content[CONTENT_REVISION] = 'existing-revision'
+  content.toc = [{id:'pdf-toc-1',title:'Source heading',level:1,blockId:'p1',page:1}]
+  content.pages[0].blocks[0].kind = 'heading'
+  content.pages[0].blocks[0].text = 'Source heading'
+  content.pages[0].blocks[0].level = 1
+  content.pages[0].vision = content.pages[1].vision = { version: VISION_LAYOUT_VERSION }
+  // An earlier layout wrapped these two pages into a single paragraph.
+  const original = content.pages[1].blocks
+  content.pages[1].flowBaseBlocks = original
+  content.pages[1].blocks = [{ ...original[0], text: 'old merged text', continuedPages: [2,3] }]
+  const writes = [], visible = []
+  api.rpc = async (method, params) => {
+    if (method === 'content.beginLayout') {
+      assert.equal(params.expectedRevision, 'existing-revision')
+      return { runId: 'session' }
+    }
+    if (method === 'content.saveLayoutPage' || method === 'content.save') writes.push({method,params})
+    if (method === 'content.saveLayoutPage') return { ok: true, revision: 'checkpoint-revision' }
+    return {}
+  }
+  const result = await runVisualLayout({ api, doc:{id:'doc'}, content, renderPages, onContent: value => visible.push(value) })
+  assert.equal(result.complete,true)
+  assert.deepEqual(writes.map(w=>w.method),['content.saveLayoutPage','content.save'])
+  const checkpoint = writes[0].params
+  assert.equal(checkpoint.page.n,3)
+  assert.ok(!('content' in checkpoint) && !('pages' in checkpoint.meta))
+  assert.equal(checkpoint.runId,'session')
+  assert.deepEqual(checkpoint.meta.toc,content.toc)
+  assert.deepEqual(checkpoint.meta.figurePages,[])
+  assert.equal(visible[0].pages[0],content.pages[0], 'other page objects are reused')
+  assert.equal(visible[0].pages[1].blocks,original)
+  assert.equal(visible[0].pages[1].flowBaseBlocks,undefined)
+  assert.equal(visible[0][CONTENT_REVISION],'checkpoint-revision')
+  assert.equal(writes[1].params.runId,'session')
+  assert.ok(!JSON.stringify(writes).includes('checkpoint-revision'))
+})
+
+test('lost acknowledgements and generation conflicts stop work before any full snapshot can overwrite it', async () => {
+  for (const code of ['network','layout-conflict','bad-response']) {
+    const api = apiFixture(), calls = []
+    api.rpc = async method => {
+      calls.push(method)
+      if(method === 'content.beginLayout')return {runId:'new-protocol'}
+      if(method === 'content.saveLayoutPage')throw Object.assign(new Error(code),{code})
+      return {}
+    }
+    await assert.rejects(runVisualLayout({api, doc:{id:'doc'},content:document(7),renderPages}),{code})
+    assert.equal(calls.filter(m=>m==='content.saveLayoutPage').length,1)
+    assert.ok(!calls.includes('content.save'))
+    assert.ok(api.calls.filter(c=>c.method==='ai.visionLayout').length<=4)
+  }
+})
+
+test('capability negotiation only falls back when an older Host explicitly lacks the new method', async () => {
+  for (const value of [Object.assign(new Error('offline'),{code:'network'}),{}]) {
+    const api=apiFixture()
+    api.rpc=async method=>{
+      if(method==='content.beginLayout'){
+        if(value instanceof Error)throw value
+        return value
+      }
+      assert.notEqual(method,'content.save')
+      return {}
+    }
+    await assert.rejects(runVisualLayout({api,doc:{id:'doc'},content:document(),renderPages}))
+    assert.equal(api.calls.length,0)
+  }
+})
+test('retrying an incomplete boundary review keeps all visual pages and joins approved fragments in order', async () => {
+  const api = apiFixture(), doc = { id: 'doc' }, content = document(4)
+  const original = api.stream
+  let missing = true
+  api.stream = async (method, params) => {
+    if (method !== 'ai.paragraphBoundaries') return original(method, params)
+    return { model: 'test', decisions: params.boundaries.flatMap(({ id }) => {
+      if (id === 'p2-p3' && missing) return []
+      return [{ id, decision: id === 'p3-p4' ? 'uncertain' : 'merge' }]
+    }) }
+  }
+  const first = await runVisualLayout({ api, doc, content, renderPages })
+  assert.equal(hasOnlyParagraphReviewFailures(first.content), true)
+  assert.deepEqual(first.errors.map(({ page, fromPage, toPage }) => ({ page, fromPage, toPage })), [{ page: null, fromPage: 2, toPage: 3 }])
+  assert.deepEqual(first.content.pages[0].blocks[0].continuedPages, [1, 2])
+  assert.deepEqual(first.content.pages.map(page => Boolean(page.vision)), [true, true, true, true])
+  missing = false
+  api.calls.length = 0
+  const second = await runVisualLayout({ api, doc, content: first.content, retryFailed: true, renderPages })
+  assert.equal(second.complete, true)
+  assert.equal(api.calls.length, 0, 'no visual model is called again')
+  const paragraph = second.content.pages[0].blocks[0]
+  assert.equal(paragraph.text, content.pages.slice(0, 3).map(page => page.blocks[0].text).join(' '))
+  assert.deepEqual(paragraph.sourceIds, ['p1', 'p2', 'p3'])
+  assert.deepEqual(paragraph.continuedPages, [1, 2, 3])
+  assert.equal(second.content.pages[3].blocks[0].id, 'p4')
+})
+test('cancelling during a boundary review keeps saved visual pages and ignores a late decision', async () => {
+  const api = apiFixture()
+  const original = api.stream
+  const controller = new AbortController()
+  api.stream = async (method, params, handlers, signal) => {
+    if (method !== 'ai.paragraphBoundaries') return original(method, params)
+    assert.equal(signal.aborted, false)
+    controller.abort()
+    assert.equal(signal.aborted, true)
+    return { decisions: [{ id: 'p1-p2', decision: 'merge' }] }
+  }
+  await assert.rejects(runVisualLayout({ api, doc: { id: 'doc' }, content: document(2), renderPages, signal: controller.signal }), /Layout cancelled/)
+  assert.ok(api.saves.at(-1).pages.every(page => page.vision))
+  assert.ok(api.saves.every(content => content.visionLayoutStatus === 'partial'))
+  assert.equal(api.saves.at(-1).pages[0].blocks[0].continuedPages, undefined)
 })
 test('explicit visual retry retains the prior route and only requests failed pages',async()=>{
   const failed=new Set([2]),api=apiFixture(failed),doc={id:'doc'}
@@ -185,12 +403,12 @@ for (const engine of ['mineru', 'vision']) test(engine + ' publishes one caption
   ]
   const calls = []
   const api = {
-    rpc: async method => method === 'parser.status' ? { engine } : {},
+    rpc: async method => method === 'parser.status' ? { engine } : legacyRpc(method),
     stream: async (method, params) => {
       calls.push(method)
       if (method === 'parser.parse') return { middle }
       if (method === 'ai.visionLayout') return { pages: [replies[params.pages[0].n - 1]], model: 'test' }
-      return { windows: params.windows.map(window => ({ id: window.id, groups: [['a', 'b', 'c', 'd']], demoteCaptions: ['cf', 'ct'] })) }
+      throw new Error(`Unexpected call for a clear continuation: ${method}`)
     },
   }
   const renderInkPages = async ({ onPage }) => onPage(1, { width: 100, height: 100, pixels: new Uint8Array(10000) })
@@ -207,7 +425,7 @@ for (const engine of ['mineru', 'vision']) test(engine + ' publishes one caption
   assert.equal(second[1].captionId, 'ct')
   assert.equal(second[1].number, 'II')
   assert.equal(second.at(-1).text, d.text)
-  if (engine === 'mineru') assert.deepEqual(calls, ['parser.parse'])
+  assert.deepEqual(calls, engine === 'mineru' ? ['parser.parse'] : ['ai.visionLayout', 'ai.visionLayout'])
   const retry = await runVisualLayout({ api, doc: { id: 'contract' }, content: result.content, force: true, renderPages, renderInkPages })
   assert.deepEqual(retry.content.pages.map(page => page.blocks), [first, second])
 })
@@ -218,9 +436,8 @@ test('an uncaptioned crop with only a body reference is kept as an original page
   const calls = []
   let corrected = false
   const api = {
-    rpc: async () => ({}),
+    rpc: async method => legacyRpc(method),
     stream: async (method, params) => {
-      if (method === 'ai.layoutPlan') return { windows: params.windows.map(({ id }) => ({ id, groups: [] })) }
       calls.push(params.force)
       const caption = { ...source, id: 'caption', text: 'Figure 1. Readings by time.' }
       return { pages: [{ n: 1, sourceBlocks: corrected ? [source, caption] : [source], regions: [

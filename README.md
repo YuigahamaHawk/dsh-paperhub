@@ -68,6 +68,8 @@
 @yuigahamahawk/dsh-paperhub@latest
 ```
 
+也可以从 GitHub 下载[最新稳定版安装包](https://github.com/YuigahamaHawk/dsh-paperhub/releases/latest/download/dsh-paperhub.tgz)。
+
 在 **插件** 页确认 dsh-paperhub 已启用，再从左侧打开 **Library（书库）**。点击 **导入** 加入第一篇 PDF 或 EPUB。打开文献后，PDF 可切换 **精排 / 原版**，点击顶部的翻译按钮开始对照阅读。
 
 

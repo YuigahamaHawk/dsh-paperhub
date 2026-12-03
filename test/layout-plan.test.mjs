@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { applyLayoutPlan, buildLayoutWindows } from '../client-src/layout-plan.js'
+import { applyLayoutPlan, buildLayoutWindows, paragraphBoundaries } from '../client-src/layout-plan.js'
 
 const results = []
 function test(name, fn) {
@@ -105,6 +105,31 @@ test('rejects a plan that skips over real body text or jumps a failed page', () 
   base.pages.splice(1, 0, { n: 2, layoutFailed: true, blocks: [{ kind: 'pageFigure', id: 'unknown' }] })
   base.pages[2].n = 3
   assert.equal(applyLayoutPlan(base, plan, { inferContinuations: true }).merged, 0)
+})
+
+test('boundary review follows column order and waits for intervening float pages', () => {
+  const paragraph = (id, text, y) => ({ id, kind: 'paragraph', text, sourceRect: { x: .15, y, w: .32, h: .05 } })
+  const pages = [
+    { n: 1, blocks: [paragraph('left-column', 'Earlier text from the left column.', .82), paragraph('tail', 'The classifier uses local features.', .4)] },
+    { n: 2, blocks: [{ id: 'algorithm', kind: 'algorithm' }, { id: 'caption', kind: 'caption' }] },
+    { n: 3, blocks: [paragraph('head', 'It combines these features over time.', .15), paragraph('other', 'The experiment yielded these results.', .6)] },
+    { n: 4, blocks: [{ id: 'heading', kind: 'heading', text: 'Another section' }, paragraph('after-heading', 'A new paragraph.', .4)] },
+    { n: 5, blocks: [{ ...paragraph('indented', 'A new indented paragraph.', .15),
+      sourceRects: [{ x: .17, y: .15, w: .3, h: .02 }, { x: .15, y: .18, w: .32, h: .02 }] }] },
+  ]
+  assert.deepEqual(paragraphBoundaries(pages, new Set([2])), [])
+  assert.deepEqual(paragraphBoundaries(pages, new Set(), 1), [{
+    leftId: 'tail', rightId: 'head',
+    evidence: { id: 'p1-p3', fromPage: 1, toPage: 3, tail: pages[0].blocks[1].text, head: pages[2].blocks[0].text },
+  }])
+  assert.equal(paragraphBoundaries(pages, new Set()).length, 1)
+  const result = applyLayoutPlan({ pages }, null, { inferContinuations: true, boundaryJoins: new Map([
+    ['head', 'tail'], ['after-heading', 'other'], ['indented', 'after-heading'],
+  ]) })
+  assert.equal(result.merged, 1)
+  assert.deepEqual(result.content.pages[0].blocks[1].sourceIds, ['tail', 'head'])
+  assert.deepEqual(result.content.pages[0].blocks[1].continuedPages, [1, 3])
+  assert.equal(result.content.pages[2].blocks[0].id, 'other')
 })
 
 test('original float geometry and source-aligned math survive regrouping and retry', () => {

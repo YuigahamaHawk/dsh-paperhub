@@ -1,8 +1,5 @@
-// Render the few pages that need visual layout into low-cost JPEGs.
-//
-// This runs in the renderer (pdf.js canvas) and only sends an image when the Host has a vision
-// route. Page selection is deliberately structural: asset pages and pages whose text mentions a
-// figure/table/algorithm, not every page of the document.
+// Rasterize requested PDF pages one at a time. The caller controls how many
+// resulting images can be in flight to the visual model.
 
 import { loadPdfjs, renderPdfPage } from './pdf-engine.js'
 import { pageInk } from './figure-geometry.js'
@@ -16,7 +13,7 @@ function pdfAssets(api) {
   }
 }
 
-/** Pages worth one vision call: existing assets plus pages that mention a structure. */
+/** Every page is eligible, including pages without extracted text or assets. */
 export function visionPageNumbers(content, limit = Infinity) {
   const pages = Array.isArray(content?.pages) ? content.pages : []
   const picked = []
@@ -30,24 +27,23 @@ export function candidatesForPage(page) {
   const blocks = page?.sourceBlocks ?? page?.visionSourceBlocks ?? page?.blocks ?? []
   return blocks
     .filter((block) => block !== null && typeof block === 'object' && typeof block.id === 'string')
-    .slice(0, 2000)
     .map((block) => ({
       id: block.id,
       kind: typeof block.kind === 'string' ? block.kind : 'paragraph',
       bbox: (block.sourceRect ?? block.rect) !== undefined && (block.sourceRect ?? block.rect) !== null
         ? [Number((block.sourceRect ?? block.rect).x) || 0, Number((block.sourceRect ?? block.rect).y) || 0, (Number((block.sourceRect ?? block.rect).x) || 0) + (Number((block.sourceRect ?? block.rect).w) || 0), (Number((block.sourceRect ?? block.rect).y) || 0) + (Number((block.sourceRect ?? block.rect).h) || 0)]
         : undefined,
-      text: typeof block.text === 'string' ? block.text.slice(0, 6000) : '',
+      text: typeof block.text === 'string' ? block.text : '',
     }))
 }
 
 /**
  * @returns {Promise<Array<{n:number,imageBase64:string,width:number,height:number,pageCount:number,candidates:Array}>>}
  */
-export async function renderVisionPages({ api, docId, content, limit = Infinity, pageNumbers, signal, onPage, captureInk = false, onProgress = () => undefined }) {
+export async function renderVisionPages({ api, docId, content, limit = Infinity, pageNumbers, signal, onPage, onPageError, captureInk = false, onProgress = () => undefined }) {
   const numbers = pageNumbers ?? visionPageNumbers(content, limit)
   const pages = []
-  await forRenderedPages({ api, docId, numbers, signal }, async (n, canvas, pdf, index) => {
+  await forRenderedPages({ api, docId, numbers, signal }, async (n, canvas, pdf, index, started) => {
     const payload = {
       n,
       imageBase64: canvas.toDataURL('image/jpeg', 0.88).replace(/^data:image\/jpeg;base64,/, ''),
@@ -56,10 +52,11 @@ export async function renderVisionPages({ api, docId, content, limit = Infinity,
       pageCount: Number(content?.pageCount) || pdf.numPages,
       candidates: candidatesForPage(pdfjsPage(content, n)),
     }
-    if (onPage) await onPage(payload, captureInk ? pageInk(canvas) : undefined)
+    const ink=captureInk ? pageInk(canvas) : undefined
+    if (onPage) await onPage(payload, ink, Math.round(performance.now()-started))
     else pages.push(payload)
     onProgress({ done: index + 1, total: numbers.length, page: n })
-  })
+  }, onPageError)
   return pages
 }
 
@@ -67,24 +64,30 @@ export async function renderLayoutInkPages({ api, docId, pageNumbers, signal, on
   await forRenderedPages({ api, docId, numbers: pageNumbers, signal }, (n, canvas) => onPage(n, pageInk(canvas)))
 }
 
-async function forRenderedPages({ api, docId, numbers, signal }, visit) {
+async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageError) {
   if (!numbers.length) return
-  const buffer = await (await fetch(api.fileUrl(docId, 'original'), { signal })).arrayBuffer()
+  const response = await fetch(api.fileUrl(docId, 'original'), { signal })
+  if (!response.ok) throw new Error(`Could not load original PDF (HTTP ${response.status})`)
+  const buffer = await response.arrayBuffer()
   const assets = pdfAssets(api)
   const pdfjs = await loadPdfjs(assets)
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), cMapUrl: assets.cMapUrl, cMapPacked: true, standardFontDataUrl: assets.standardFontDataUrl }).promise
   try {
     for (const [index, n] of numbers.entries()) {
       if (signal?.aborted) throw new Error('Layout cancelled')
-      const page = await pdf.getPage(n)
-      const base = page.getViewport({ scale: 1 })
-      const { canvas } = await renderPdfPage(pdf, n, { scale: Math.min(2, 1500 / base.height), dpr: 1 })
+      let page, rendered
+      const started=performance.now()
       try {
-        await visit(n, canvas, pdf, index)
+        page = await pdf.getPage(n)
+        const base = page.getViewport({ scale: 1 })
+        rendered = await renderPdfPage(pdf, n, { scale: Math.min(2, 1500 / base.height), dpr: 1, signal })
+        await visit(n, rendered.canvas, pdf, index, started)
+      } catch (error) {
+        if (!onPageError || signal?.aborted) throw error
+        onPageError(n, error)
       } finally {
-        page.cleanup()
-        canvas.width = 1
-        canvas.height = 1
+        page?.cleanup()
+        if (rendered) rendered.canvas.width = rendered.canvas.height = 1
       }
     }
   } finally {

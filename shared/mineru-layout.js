@@ -59,9 +59,14 @@ export function mineruPageLayout(sourcePage, parsedPage) {
   if(!items.length&&(source.some(b=>b.text?.trim())||sourcePage.blocks?.some(b=>b.kind==='pageFigure'))) {
     throw new Error('MinerU returned no structure; the original page is kept')
   }
-  // Scanned PDFs have no native glyph anchors. Their first OCR result becomes the immutable source.
-  const ocr=source.reduce((n,b)=>n+String(b.text??'').trim().length,0)<12
-  if(ocr)source=items.map((item,index)=>({id:`p${sourcePage.n}ocr${index}`,kind:'paragraph',page:sourcePage.n,text:textOf(item.content),rect:item.rect,sourceRect:item.rect,fontSize:sourcePage.fontSize??10}))
+  // Rebuild mixed-page supplements from this parse. Native glyph IDs (even a short title)
+  // and established full-scan anchors remain available for search and annotations.
+  const previousMixed = source.some(block => block.sourceOrigin === 'mineru-raster-text')
+  if (previousMixed && !Array.isArray(parsedPage.readerRasterBoxes)) throw new Error('MinerU could not verify the original raster locations on this page')
+  if (previousMixed) source = source.filter(block => block.sourceOrigin !== 'mineru-raster-text')
+  const fullScan = !source.some(block => String(block.text ?? '').trim())
+  const makeAnchor = (item, id) => ({id, kind:'paragraph', page:sourcePage.n, text:textOf(item.content), rect:item.rect, sourceRect:item.rect, fontSize:sourcePage.fontSize??10})
+  if (fullScan) source = items.map((item,index) => makeAnchor(item, `p${sourcePage.n}ocr${index}`))
   const unknown=[];let missingChars=0,totalChars=0
   for(const block of source) {
     const r=rectOf(block),chars=String(block.text??'').trim().length;totalChars+=chars
@@ -71,6 +76,24 @@ export function mineruPageLayout(sourcePage, parsedPage) {
   }
   // A very different coordinate system or an incomplete parse must not create invented crops.
   if(totalChars>100&&missingChars/totalChars>.10)throw new Error(`MinerU geometry could not anchor ${missingChars}/${totalChars} source characters; the original page is kept`)
+  const supplements = []
+  if (!fullScan && parsedPage.readerRasterBoxes?.length) {
+    const rasterRects = (parsedPage.readerRasterBoxes ?? []).map(rect).filter(Boolean)
+    const occupied = source.filter(block => String(block.text ?? '').trim()).map(rectOf).filter(Boolean)
+    const media = items.filter(item => imageTypes.has(item.kind))
+    for (const item of items) {
+      if (item.ids.length || !['paragraph','heading','caption'].includes(item.kind) || !textOf(item.content).trim()) continue
+      if (!rasterRects.some(image => overlap(item.rect, image) >= .85)) continue
+      if (occupied.some(box => overlap(box,item.rect) >= .1 || overlap(item.rect,box) >= .1)) continue
+      if (media.some(region => overlap(item.rect,region.rect) > .5)) continue
+      const anchor = makeAnchor(item, `p${sourcePage.n}ocr-region-${item.bbox.join('_')}`)
+      anchor.sourceOrigin = 'mineru-raster-text'
+      supplements.push(anchor)
+      occupied.push(item.rect)
+      item.ids.push(anchor.id)
+    }
+    source = [...source, ...supplements]
+  }
   const regions=[],textBlocks=[];let previous=null
   for(const item of items) {
     if(!item.ids.length&&!imageTypes.has(item.kind))continue
@@ -87,10 +110,20 @@ export function mineruPageLayout(sourcePage, parsedPage) {
       previous=item.ids[0]??previous
     }
   }
-  for(const block of unknown)textBlocks.push({ids:[block.id],kind:'paragraph',unassigned:true})
+  // On a mixed page the parser may omit a native title while recognizing the scan below it.
+  // Its original position is unambiguous if the whole line sits above every parsed region.
+  const firstParsedY = supplements.length ? Math.min(...items.map(item => item.rect.y)) : -Infinity
+  const leading = []
+  for (const block of unknown) {
+    const box = rectOf(block)
+    const list = box && box.y + box.h <= firstParsedY ? leading : textBlocks
+    list.push({ids:[block.id],kind:'paragraph',unassigned:true})
+  }
+  textBlocks.unshift(...leading)
   const owned=[...regions.flatMap(r=>r.candidateIds),...textBlocks.flatMap(g=>g.ids)]
   if(owned.length!==source.length||new Set(owned).size!==source.length)throw new Error('MinerU source ownership is incomplete or ambiguous')
-  return {n:sourcePage.n,regions,textBlocks,paragraphs:[],captionFixes:[],source:'mineru',sourceBlocks:ocr?source:undefined,ocr,anchoredCharacters:totalChars-missingChars,sourceCharacters:totalChars}
+  const ocr = fullScan || supplements.length > 0
+  return {n:sourcePage.n,regions,textBlocks,paragraphs:[],captionFixes:[],source:'mineru',sourceBlocks:ocr || previousMixed ? source : undefined,ocr,anchoredCharacters:totalChars-missingChars,sourceCharacters:totalChars}
 }
 
 export function mineruLayout(content,middle,{cached=false,tier='standard'}={}) {

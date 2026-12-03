@@ -1,7 +1,7 @@
 import { VISION_LAYOUT_VERSION, validBox, VISUAL_KINDS } from '../shared/vision-contract.js'
 import { unionRects } from './pdf-geometry.js'
 import {parserInlineMath} from '../shared/parser-inline.js'
-import { remapPdfBookmarks } from './toc.js'
+import { printedBookmarkHeadings, remapPdfBookmarks } from './toc.js'
 export { VISION_LAYOUT_VERSION }
 
 const isImage = block => ['figure', 'formula', 'pageFigure', 'table'].includes(block?.kind)
@@ -18,10 +18,28 @@ function joinText(blocks) {
     return /[-\u2010]$/.test(text) && /^[a-z]/.test(next) ? text.slice(0, -1) + next : `${text} ${next}`
   }, '').replace(/\s+/g, ' ')
 }
-function mergeGroups(blocks, groups) {
+function bookmarkGroups(groups, byId, headings) {
+  if (!headings.size) return groups
+  return groups.flatMap(group => {
+    if (!['heading', 'paragraph'].includes(group.kind)) return [group]
+    const [first, ...rest] = group.ids ?? []
+    const bookmark = headings.get(first)
+    if (!bookmark) return [group]
+    const heading = { ...group, ids: [first], kind: 'heading', level: bookmark.level ?? group.level ?? 2 }
+    if (!rest.length) return [heading]
+    // The bookmark must end on a source boundary followed by smaller type.
+    // Same-size wrapped titles and parser-aligned math spans stay intact.
+    const titleSize = byId.get(first)?.fontSize
+    const bodySize = byId.get(rest[0])?.fontSize
+    if (!(bodySize > 0 && titleSize > bodySize + 0.1) || group.parserSpans?.some(span => span.type === 'equation_inline')) return [group]
+    return [heading, { ...group, ids: rest, kind: 'paragraph' }]
+  })
+}
+
+function mergeGroups(blocks, groups, headings) {
   const byId = new Map(blocks.map(block => [block.id, block]))
   const used = new Set(), removed = new Set(), ordered = []
-  for (const group of groups) {
+  for (const group of bookmarkGroups(groups, byId, headings)) {
     const members = (group.ids ?? []).map(id => byId.get(id)).filter(block => block && !used.has(block.id) && !isImage(block))
     if (!members.length) continue
     for (const member of members) used.add(member.id)
@@ -74,15 +92,17 @@ function orderCaptionPairs(blocks) {
 
 // Rebuild successful pages from immutable candidates, so earlier geometry cannot
 // delete prose and another run cannot duplicate or overwrite unrelated assets.
-export function applyVisionLayout(content, result) {
+export function applyVisionLayout(content, result, { pageSummaries, bookmarkTargets } = {}) {
   if (!content || !Array.isArray(content.pages)) return { content, regions: 0, created: 0, captions: 0, pages: 0 }
-  const next = { ...content, pages: content.pages.map(page => ({ ...page, blocks: (page.blocks ?? []).map(clone) })) }
+  const next = { ...content, pages: [...content.pages] }
   let regions = 0, created = 0, captions = 0, pages = 0
   for (const answer of result?.pages ?? []) {
     if (answer?.error || (answer?.regions !== undefined && !Array.isArray(answer.regions))) continue
-    const page = next.pages.find(page => Number(page.n) === Number(answer.n))
-    if (!page) continue
-    const source = answer.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks.filter(block => !block.visionGenerated)
+    const index = next.pages.findIndex(page => Number(page.n) === Number(answer.n))
+    if (index === -1) continue
+    const page = { ...next.pages[index] }
+    next.pages[index] = page
+    const source = answer.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? (page.blocks ?? []).filter(block => !block.visionGenerated)
     if(answer.sourceBlocks)page.sourceBlocks=answer.sourceBlocks.map(clone)
     page.visionSourceBlocks = source.map(clone)
     let blocks = source.map(clone)
@@ -175,7 +195,8 @@ export function applyVisionLayout(content, result) {
         .map(rect => ({ ...rect }))
     }
     blocks = blocks.filter(block => !consumed.has(block.id) && (!isImage(block) || !page.sourceBlocks))
-    blocks = mergeGroups(blocks, [...(answer.textBlocks ?? []), ...(answer.paragraphs ?? []).map(ids => ({ ids, kind: 'paragraph' }))])
+    const headings = printedBookmarkHeadings(content.toc, page.n, source)
+    blocks = mergeGroups(blocks, [...(answer.textBlocks ?? []), ...(answer.paragraphs ?? []).map(ids => ({ ids, kind: 'paragraph' }))], headings)
     for (const { block, region, position } of assets) {
       const matches = (item, id) => item.id === id || item.sourceIds?.includes(id)
       let at = -1
@@ -197,9 +218,21 @@ export function applyVisionLayout(content, result) {
     page.vision = { version: VISION_LAYOUT_VERSION, engine:answer.source??'vision',at: Date.now(), cached: answer.cached === true, model: result.model ?? '', evidence: answer.evidence ?? null, request: answer.request ?? null, regions: assets.length, mediaContract: answer.mediaContract }
     pages++
   }
-  next.figurePages = next.pages.filter(page => page.blocks.some(isImage)).map(page => page.n)
-  next.toc = remapPdfBookmarks(content, next.pages)
-  if (!next.toc.length) next.toc = next.pages.flatMap(page => page.blocks.filter(block => block.kind === 'heading').map(block => ({ id: 'toc-' + block.id, blockId: block.id, title: block.text, level: block.level ?? 2 })))
+  // Unchanged pages retain their identity. During progressive layout only the
+  // changed page's blocks need to be scanned for figures and outline entries.
+  const summaries = next.pages.map(page => {
+    let summary = pageSummaries?.get(page)
+    if (!summary) {
+      const blocks = page.blocks ?? []
+      summary = { hasImage: blocks.some(isImage), headings: blocks.filter(block => block.kind === 'heading')
+        .map(block => ({ id: 'toc-' + block.id, blockId: block.id, title: block.text, level: block.level ?? 2 })) }
+      pageSummaries?.set(page, summary)
+    }
+    return summary
+  })
+  next.figurePages = next.pages.filter((page, i) => summaries[i].hasImage).map(page => page.n)
+  next.toc = remapPdfBookmarks(content, next.pages, bookmarkTargets)
+  if (!next.toc.length) next.toc = summaries.flatMap(summary => summary.headings)
   if (!next.toc.length) next.toc = content.toc ?? []
   return { content: next, regions, created, captions, pages }
 }

@@ -1,7 +1,7 @@
 import React from 'react'
 import {useApp} from './store.jsx'
 import {Modal,Button,Tabs,Select,ProgressBar} from './ui.jsx'
-import {IconUpload,IconFolder,IconGlobe,Spinner} from './icons.jsx'
+import {IconUpload,IconFolder,IconGlobe,IconClose,Spinner} from './icons.jsx'
 import {collectDroppedFiles,importPath} from './import-sources.js'
 import {formatBytes} from './util.js'
 
@@ -12,7 +12,12 @@ export function ImportDialog({open,onClose}) {
   const job=state.importing,result=state.importResult,busy=Boolean(job)
   React.useEffect(()=>{if(open){setTarget(state.importTarget??'');if(!busy){setFiles([]);setUrls('')}}},[open])
   const textUrls=urls.split(/\r?\n/).map(value=>value.trim()).filter(Boolean)
-  const stage=list=>{setFiles(Array.from(list??[]));actions.clearImportResult()}
+  const stage=list=>{
+    const additions=Array.from(list??[])
+    if(!additions.length)return
+    setFiles(current=>[...current,...additions])
+    actions.clearImportResult()
+  }
   const drop=async event=>{
     event.preventDefault();event.stopPropagation()
     if(busy)return
@@ -63,7 +68,13 @@ export function ImportDialog({open,onClose}) {
           <Button icon={mode==='folder'?<IconFolder size={15}/>:<IconUpload size={15}/>} onClick={()=>mode==='folder'?folderInput.current?.click():fileInput.current?.click()} disabled={collecting}>{mode==='folder'?t('import.pickFolder','Choose folder'):t('import.pickFiles','Choose files (multiple allowed)')}</Button>
           <p>{collecting?t('import.collecting','Reading folder…'):t('import.dropHint','Or drop files, ZIP archives or a folder here')}</p>
         </div>
-        {files.length?<ul className="dr-import-files dr-import-selection">{files.slice(0,200).map((file,index)=><li key={index} title={importPath(file)}><span>{importPath(file)}</span><small>{formatBytes(file.size||0)}</small></li>)}</ul>:null}
+        {files.length?<ul className="dr-import-files dr-import-selection">{files.slice(0,200).map((file,index)=>{
+          const name=importPath(file)
+          const label=t('import.removeFile','Remove {name}',{name})
+          return <li key={index} title={name}><span>{name}</span><small>{formatBytes(file.size||0)}</small>
+            <button type="button" className="dr-import-remove" aria-label={label} title={label} onClick={()=>setFiles(current=>current.filter((_,i)=>i!==index))}><IconClose size={14}/></button>
+          </li>
+        })}</ul>:null}
         <p className="dr-import-hint">{t('import.fileHint','PDF / EPUB. ZIP and folders may contain subfolders; other files are skipped. Up to 200 documents per batch; each document or ZIP up to 100 MB. All documents go into the selected library folder.')}</p>
       </>}
     </>}

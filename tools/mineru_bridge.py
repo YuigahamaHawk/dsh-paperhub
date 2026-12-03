@@ -2,6 +2,31 @@
 import argparse,json,pathlib,time,importlib.metadata,os,sys
 
 
+def attach_raster_bounds(middle, pdf_path):
+    """Expose original raster locations in the same rotated, top-left page space as MinerU."""
+    try:
+        from docvortex.document.pdf import PDFDocument
+        document = PDFDocument(pdf_path)
+    except (ImportError, OSError, RuntimeError, MemoryError):
+        return
+    with document:
+        for page in middle['pages']:
+            try:
+                index = page['page_idx']
+                width, height = document.page_size(index)
+                boxes = document.get_page_image_bboxes(index)
+                if width > 0 and height > 0:
+                    page['readerRasterBoxes'] = [
+                        [max(0, x0 / width), max(0, y0 / height),
+                         min(1, x1 / width), min(1, y1 / height)]
+                        for x0, y0, x1, y1 in boxes
+                        if x1 > x0 and y1 > y0
+                    ]
+            except (AttributeError, IndexError, OSError, RuntimeError, ValueError, MemoryError):
+                # Older runtimes or unsupported pages can still use native text and full-page OCR.
+                continue
+
+
 def available_commit_bytes():
     """Windows commit headroom includes the page file and any process limit."""
     if sys.platform != 'win32':
@@ -59,7 +84,9 @@ def main():
     print(json.dumps({'stage':'parsing','version':version,'tier':args.tier}),flush=True)
     result=parse(args.input,tier=args.tier,image_analysis=False,page_range=args.page_range)
     output=pathlib.Path(args.output)
-    value={'middle':result.to_dict(),'elapsedMs':round((time.monotonic()-started)*1000),'version':version,'tier':args.tier,'local':True}
+    middle = result.to_dict()
+    attach_raster_bounds(middle, args.input)
+    value={'middle':middle,'elapsedMs':round((time.monotonic()-started)*1000),'version':version,'tier':args.tier,'local':True}
     temporary=output.with_name(output.name+'.part')
     temporary.write_text(json.dumps(value,ensure_ascii=False),encoding='utf8')
     temporary.replace(output)

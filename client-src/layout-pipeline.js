@@ -1,17 +1,24 @@
 import { applyVisionLayout, VISION_LAYOUT_VERSION } from './vision-layout.js'
 import { renderVisionPages, renderLayoutInkPages } from './vision-render.js'
-import { applyLayoutPlan, buildLayoutWindows, restoreParagraphFlow, LAYOUT_PLAN_VERSION } from './layout-plan.js'
+import { applyLayoutPlan, paragraphBoundaries, restoreParagraphFlow, PARAGRAPH_BOUNDARY_PLAN_VERSION } from './layout-plan.js'
 import {mineruLayout,MINERU_LAYOUT_VERSION} from '../shared/mineru-layout.js'
+import { PARAGRAPH_BOUNDARY_BATCH_SIZE, isParagraphBoundaryDecision } from '../shared/paragraph-boundaries.js'
 import { constrainMediaCaptions } from './layout-captions.js'
+import { CONTENT_REVISION } from './content-revision.js'
+import { hasScanBodyInk } from './scan-page.js'
+
+const VISION_PAGE_CONCURRENCY = 4
 
 export const hasCurrentVisualLayout=content=>content?.visionLayoutStatus==='complete'&&content.visionLayoutVersion===VISION_LAYOUT_VERSION&&(content.parser?.engine!=='mineru'||content.parser.version===MINERU_LAYOUT_VERSION)
 export const hasFailedVisualLayout = content => content?.visionLayoutStatus === 'partial' && !!content.visionLayoutErrors?.length
+export const hasOnlyParagraphReviewFailures = content => hasFailedVisualLayout(content) && content.visionLayoutErrors.every(error => error.stage === 'paragraphs')
 
 export function keepFailedPagesOriginal(content,errors){
   const failed=new Map(errors.filter(error=>error.page).map(error=>[Number(error.page),error]))
   return {...content,pages:content.pages.map(page=>{
     const error=failed.get(Number(page.n))
-    if(!error||page.vision?.version===VISION_LAYOUT_VERSION&&(!error.original||page.vision.mediaContract))return page
+    const previousReadable = page.blocks?.length || page.flowBaseBlocks?.length
+    if(!error||previousReadable&&page.vision?.version===VISION_LAYOUT_VERSION&&(!error.original||page.vision.mediaContract))return page
     const sourceBlocks=page.sourceBlocks??page.visionSourceBlocks??page.blocks??[]
     return {...page,sourceBlocks,flowBaseBlocks:undefined,vision:undefined,layoutFailed:true,layoutError:error.message,blocks:[{
       id:`p${page.n}unparsed`,kind:'pageFigure',page:page.n,layoutFailed:true,text:sourceBlocks.map(block=>block.text??'').join(' '),
@@ -20,39 +27,82 @@ export function keepFailedPagesOriginal(content,errors){
   })}
 }
 
-function finishParagraphs(content, plan, errors) {
+function finishParagraphs(content, errors, boundaryJoins) {
   const base = keepFailedPagesOriginal(restoreParagraphFlow(content), errors)
-  return applyLayoutPlan(base, plan, { inferContinuations: true, paragraphsOnly: true, failedPages: errors.map(error => error.page) }).content
+  return applyLayoutPlan(base, null, { inferContinuations: true, paragraphsOnly: true, failedPages: errors.map(error => error.page), boundaryJoins }).content
 }
 
 // One owner and one serial writer for the document. Model calls may overlap;
 // state publication never does. Every publish transforms the latest content.
-export async function runVisualLayout({ api, doc, content, force = false, retryFailed = false, signal, onProgress = () => {}, renderPages = renderVisionPages, renderInkPages = renderLayoutInkPages, onContent = () => {} }) {
+export function runVisualLayout(options) {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (options.signal?.aborted) cancel()
+  else options.signal?.addEventListener('abort', cancel, { once: true })
+  return layoutDocument(options, controller).finally(() => options.signal?.removeEventListener('abort', cancel))
+}
+
+async function layoutDocument({ api, doc, content, force = false, retryFailed = false, onProgress = () => {}, renderPages = renderVisionPages, renderInkPages = renderLayoutInkPages, onContent = () => {}, onPageTiming = () => {} }, controller) {
+  const signal = controller.signal
   let current = content
   const allPages = restoreParagraphFlow(content).pages ?? []
   const sources = new Map(allPages.map(page => [Number(page.n), page]))
   const failedNumbers = new Set((content.visionLayoutErrors ?? []).filter(error => error.page != null).map(error => Number(error.page)))
-  const explicitPages = retryFailed && failedNumbers.size
-  const pending = allPages.filter(page => force || failedNumbers.has(Number(page.n)) || (!explicitPages && page.vision?.version !== VISION_LAYOUT_VERSION)).map(page => page.n)
-  const errors = [], active = new Set()
+  const pending = allPages.filter(page => force || page.layoutFailed || failedNumbers.has(Number(page.n)) || page.vision?.version !== VISION_LAYOUT_VERSION).map(page => Number(page.n))
+  const errors = []
   let writer = Promise.resolve(), done = allPages.length - pending.length, cachedPages = 0
   let model = content.visionLayoutModel ?? '', regions = 0
-  const check = () => { if (signal?.aborted) throw new Error('Layout cancelled') }
-  const publish = transform => {
-    writer = writer.then(async () => {
+  let runId, writeFailure
+  const check = () => { if (signal.aborted) throw writeFailure ?? new Error('Layout cancelled') }
+  const publish = (transform, pageIndex) => {
+    const save = writer.then(async () => {
       check()
-      current = transform(current)
-      await api.rpc('content.save', { id: doc.id, content: current })
+      const next = transform(current)
+      if (runId && pageIndex !== undefined) {
+        const { toc, figurePages, visionLayoutModel, visionLayoutErrors } = next
+        try {
+          const receipt = await api.rpc('content.saveLayoutPage', { id: doc.id, runId, page: next.pages[pageIndex],
+            meta: { toc, figurePages, visionLayoutModel, visionLayoutErrors } })
+          if (receipt?.ok !== true) throw Object.assign(new Error('Missing layout page receipt'), { code: 'bad-response' })
+          if (receipt.revision != null) next[CONTENT_REVISION] = receipt.revision
+        } catch (error) {
+          // A newer writer owns the document, or the acknowledgement may have
+          // been lost after a commit. A full write from this view could destroy that work.
+          if (['layout-conflict', 'not-found', 'unauthorized', 'network', 'bad-response'].includes(error.code)) {
+            writeFailure = error
+            controller.abort()
+          }
+          throw error
+        }
+      } else {
+        await api.rpc('content.save', { id: doc.id, content: next, ...(runId ? { runId } : {}) })
+      }
+      current = next
       onContent(current)
     })
-    return writer
+    writer = save.catch(() => {})
+    return save
   }
-  if (force || !content.visionLayoutStatus || content.parser?.engine==='mineru'&&content.parser.version!==MINERU_LAYOUT_VERSION) await api.rpc('content.backup', { id: doc.id })
   let parser
   try{parser=await api.rpc('parser.status')}catch{/* Older hosts retain their existing vision route. */}
   const recordedModel = content.visionLayoutModel ?? ''
   const priorEngine = /^MinerU\b/.test(recordedModel) ? 'mineru' : recordedModel ? 'vision' : content.parser?.engine ?? allPages.find(page => page.vision?.engine)?.vision.engine
   const local = retryFailed && priorEngine ? priorEngine === 'mineru' : parser?.engine==='mineru'||parser?.engine==='auto'&&parser?.available
+  check()
+  if (!local) {
+    try {
+      const result = await api.rpc('content.beginLayout', { id: doc.id, expectedRevision: content[CONTENT_REVISION] })
+      if (!result?.runId) throw new Error('Missing layout storage session')
+      runId = result.runId
+    } catch (error) {
+      if (error.code !== 'unknown-method') throw error
+      // An older Host only supports complete content snapshots.
+    }
+  }
+  check()
+  if (force || !content.visionLayoutStatus || content.parser?.engine==='mineru'&&content.parser.version!==MINERU_LAYOUT_VERSION) {
+    await api.rpc('content.backup', { id: doc.id, runId, expectedRevision: content[CONTENT_REVISION] })
+  }
   if(local){
     // A whole-document MinerU failure can leave every page of a previous layout readable.
     const previousErrors = content.visionLayoutErrors ?? []
@@ -92,7 +142,7 @@ export async function runVisualLayout({ api, doc, content, force = false, retryF
       const failedPages = new Set(failed.map(page => page.page))
       const completed = applied.content.pages.filter(page => page.vision?.version === VISION_LAYOUT_VERSION && !failedPages.has(page.n))
       const complete = completed.length === allPages.length
-      await publish(()=>({...finishParagraphs(applied.content,null,failed),aiRefined:true,visionLayoutStatus:complete?'complete':'partial',visionLayoutVersion:complete?VISION_LAYOUT_VERSION:undefined,visionLayoutAt:Date.now(),visionLayoutModel:layout.model,visionLayoutErrors:failed,visionLayoutPages:completed.length,visionLayoutRegions:completed.reduce((sum,page)=>sum+(page.vision?.regions??0),0),parser:{engine:'mineru',version:MINERU_LAYOUT_VERSION,parserVersion:layout.parserVersion,tier:parsed.tier,elapsedMs:parsed.elapsedMs,cached:parsed.cached,local:true,recovery:parsed.recovery}}))
+      await publish(()=>({...finishParagraphs(applied.content,failed),aiRefined:true,visionLayoutStatus:complete?'complete':'partial',visionLayoutVersion:complete?VISION_LAYOUT_VERSION:undefined,visionLayoutAt:Date.now(),visionLayoutModel:layout.model,visionLayoutErrors:failed,visionLayoutPages:completed.length,visionLayoutRegions:completed.reduce((sum,page)=>sum+(page.vision?.regions??0),0),parser:{engine:'mineru',version:MINERU_LAYOUT_VERSION,parserVersion:layout.parserVersion,tier:parsed.tier,elapsedMs:parsed.elapsedMs,cached:parsed.cached,local:true,recovery:parsed.recovery}}))
       onProgress({stage:'local-parser',done:allPages.length,total:allPages.length,engine:'mineru'})
       return {content:current,complete,errors:failed,cachedPages:parsed.cached?layout.pages.length:0,regions:applied.regions,model:layout.model}
     }catch(error){
@@ -103,71 +153,143 @@ export async function runVisualLayout({ api, doc, content, force = false, retryF
       throw error
     }
   }
-  onProgress({ stage: 'vision', done, total: allPages.length, errors: 0 })
-  let plan, planComplete = false
+  // Restore prior cross-page joins once. Each subsequent page replaces only its
+  // own immutable page object until the final paragraph pass.
+  current = { ...current, pages: allPages }
+  const indexes = { pageSummaries: new WeakMap(), bookmarkTargets: new WeakMap() }
+  const active = new Set(), unavailable = new Set(pending), pageFailures = new Map()
+  const pageIndexes = new Map(allPages.map((page, index) => [Number(page.n), index]))
+  const reportVision = page => onProgress({ stage: 'vision', done, total: allPages.length, cachedPages, errors: pageFailures.size, page })
+  const failPage = (page, error, stage, original) => {
+    unavailable.add(page)
+    pageFailures.set(page, { page, message: String(error?.message ?? error).slice(0, 240), stage, original })
+  }
+  const queue = [], queued = new Set(), boundaryJoins = new Map()
+  let reviewTask, reviewDone = 0, reviewModel, visionDone = false
+  const reportReview = () => onProgress({ stage: 'paragraphs', done: reviewDone, total: queued.size, cachedPages, errors: errors.length + pageFailures.size })
+  const reviewBoundaries = async () => {
+    while (queue.length && !signal?.aborted) {
+      const batch = queue.splice(0, PARAGRAPH_BOUNDARY_BATCH_SIZE)
+      let decisions, failure
+      try {
+        const result = await api.stream('ai.paragraphBoundaries', { title: doc.title, boundaries: batch.map(item => item.evidence), force }, {}, signal)
+        decisions = new Map((result?.decisions ?? []).map(value => [value.id, value]))
+        reviewModel = result?.model || reviewModel
+      } catch (error) {
+        failure = String(error?.message ?? error).slice(0, 240)
+      }
+      if (signal?.aborted) return
+      for (const { evidence, leftId, rightId } of batch) {
+        const decision = decisions?.get(evidence.id)
+        if (decision?.decision === 'merge') boundaryJoins.set(rightId, leftId)
+        if (!isParagraphBoundaryDecision(decision?.decision)) errors.push({
+          page: null, stage: 'paragraphs', fromPage: evidence.fromPage, toPage: evidence.toPage,
+          message: decision?.error ?? failure ?? 'No paragraph boundary decision returned',
+        })
+      }
+      reviewDone += batch.length
+      if (visionDone) reportReview()
+    }
+  }
+  const startReview = () => {
+    if (reviewTask || !queue.length || signal?.aborted) return
+    reviewTask = reviewBoundaries().finally(() => {
+      reviewTask = undefined
+      startReview()
+    })
+  }
+  const queueReviews = boundaries => {
+    for (const boundary of boundaries) {
+      const id = boundary.evidence.id
+      if (queued.has(id)) continue
+      queued.add(id)
+      queue.push(boundary)
+    }
+    startReview()
+  }
+
+  reportVision()
+  queueReviews(paragraphBoundaries(allPages, unavailable))
+  let renderError
   try {
-    await renderPages({ api, docId: doc.id, content, pageNumbers: pending, signal, captureInk: true, onPage: async (page, ink) => {
+    await renderPages({ api, docId: doc.id, content, pageNumbers: pending, signal, captureInk: true, onPageError: (n, error) => {
+      failPage(n, error, 'render')
+      done++
+      reportVision(n)
+    }, onPage: async (page, ink, renderMs) => {
+      const readyAt=performance.now()
+      while (active.size >= VISION_PAGE_CONCURRENCY) await Promise.race(active)
       check()
-      while (active.size >= 2) await Promise.race(active)
+      const n = Number(page.n)
       const task = (async () => {
-        let result
+        const requestedAt=performance.now()
+        let receivedAt
+        let stage='vision'
         try {
-          result = await api.stream('ai.visionLayout', { docId: doc.id, title: doc.title, pages: [page], force: force || retryFailed }, {}, signal)
-          const answer = result?.pages?.find(value => Number(value.n) === Number(page.n))
+          const result = await api.stream('ai.visionLayout', { docId: doc.id, title: doc.title, pages: [page], force: force || retryFailed }, {}, signal)
+          receivedAt=performance.now()
+          const answer = result?.pages?.find(value => Number(value.n) === n)
           if (!answer || answer.error || !Array.isArray(answer.regions)) throw new Error(answer?.error ?? 'No visual result returned')
           model = result.model ?? model
           cachedPages += answer.cached ? 1 : 0
-          const checked = constrainMediaCaptions(sources.get(Number(page.n)), answer, ink)
+          stage='validation'
+          const checked = constrainMediaCaptions(sources.get(n), answer, ink)
           if (checked.error) {
-            errors.push({ page: page.n, message: checked.error, original: checked.original })
+            failPage(n, checked.error, stage, checked.original)
             return
           }
+          if (page.candidates?.length === 0 && !checked.regions.length && hasScanBodyInk(ink) !== false) {
+            failPage(n, 'No text or visual regions could be verified on this page. Showing the original PDF page.', stage, true)
+            return
+          }
+          let appliedRegions
+          stage='save'
           await publish(latest => {
-            const applied = applyVisionLayout(restoreParagraphFlow(latest), { ...result, pages: [checked] })
-            regions += applied.regions
-            return { ...applied.content, aiRefined: true, parser: undefined, visionLayoutStatus: 'partial' }
-          })
+            const applied = applyVisionLayout(latest, { ...result, pages: [checked] }, indexes)
+            appliedRegions = applied.regions
+            return { ...applied.content, aiRefined: true, parser: undefined, visionLayoutStatus: 'partial', visionLayoutModel: model,
+              visionLayoutErrors: (latest.visionLayoutErrors ?? []).filter(error => Number(error.page) !== n) }
+          }, pageIndexes.get(n))
+          regions += appliedRegions
+          unavailable.delete(n)
+          queueReviews(paragraphBoundaries(current.pages, unavailable, pageIndexes.get(n)))
         } catch (error) {
-          if (signal?.aborted) throw error
-          errors.push({ page: page.n, message: String(error?.message ?? error).slice(0, 240) })
+          if (!signal?.aborted) failPage(n, error, stage)
         } finally {
+          const finishedAt=performance.now()
+          onPageTiming({page:n,renderMs,queueMs:Math.round(requestedAt-readyAt),requestMs:Math.round((receivedAt??finishedAt)-requestedAt),
+            applyAndSaveMs:receivedAt===undefined?undefined:Math.round(finishedAt-receivedAt),
+            outcome:signal?.aborted?'cancelled':pageFailures.get(n)?.stage??'ok'})
           done++
-          onProgress({ stage: 'vision', done, total: allPages.length, cachedPages, errors: errors.length, page: page.n })
+          reportVision(n)
         }
       })()
       active.add(task)
       task.finally(() => active.delete(task)).catch(() => {})
     } })
-    await Promise.all(active)
-    await writer
-    check()
-    // Cross-page paragraph decisions operate on the visual result, never on a
-    // stale pre-vision snapshot. Overlapping windows cover every page boundary.
-    const windows = buildLayoutWindows(current)
-    if (windows.length && errors.length === 0 && (pending.length || force || current.layoutPlanVersion !== LAYOUT_PLAN_VERSION)) {
-      onProgress({ stage: 'paragraphs', done: 0, total: windows.length, cachedPages, errors: 0 })
-      plan = await api.stream('ai.layoutPlan', { docId: doc.id, title: doc.title, windows, force }, { onProgress: progress => onProgress({ ...progress, stage: 'paragraphs', cachedPages, errors: 0 }) }, signal)
-      const covered = new Set(plan?.windows?.filter(window => !window.error).map(window => window.id))
-      if (!windows.every(window => covered.has(window.id))) throw new Error('Paragraph structure is incomplete; retry the layout.')
-      planComplete = true
-    }
   } catch (error) {
-    if (signal?.aborted) throw error
-    errors.push({ page: null, message: String(error?.message ?? error).slice(0, 240) })
-    await Promise.allSettled(active)
+    renderError = error
   }
+  await Promise.allSettled(active)
+  visionDone = true
+  if (reviewTask && !signal?.aborted) reportReview()
+  while (reviewTask) await reviewTask
   check()
-  const complete = errors.length === 0 && current.pages.every(page => page.vision?.version === VISION_LAYOUT_VERSION)
+  for (const n of unavailable) {
+    if (!pageFailures.has(n)) failPage(n, renderError ?? 'No rendered page returned', 'render')
+  }
+  const complete = errors.length === 0 && unavailable.size === 0
+  errors.unshift(...[...pageFailures.values()].sort((a, b) => a.page - b.page))
   await publish(latest => ({
-    ...finishParagraphs(latest,plan,errors), visionLayoutStatus: complete ? 'complete' : 'partial',
-    layoutPlanAt: planComplete ? Date.now() : undefined,
-    layoutPlanVersion: planComplete ? LAYOUT_PLAN_VERSION : undefined,
-    layoutPlanModel: plan?.model,
+    ...finishParagraphs(latest,errors,boundaryJoins), visionLayoutStatus: complete ? 'complete' : 'partial',
+    layoutPlanAt: complete ? Date.now() : undefined,
+    layoutPlanVersion: complete ? PARAGRAPH_BOUNDARY_PLAN_VERSION : undefined,
+    layoutPlanModel: reviewModel,
     visionLayoutAt: complete ? Date.now() : undefined,
     visionLayoutVersion: complete ? VISION_LAYOUT_VERSION : undefined,
     visionLayoutModel: model, visionLayoutErrors: errors,
-    visionLayoutPages: latest.pages.filter(page => page.vision?.version === VISION_LAYOUT_VERSION).length,
-    visionLayoutRegions: latest.pages.reduce((sum, page) => sum + (page.vision?.regions ?? 0), 0),
+    visionLayoutPages: allPages.length - unavailable.size,
+    visionLayoutRegions: latest.pages.reduce((sum, page) => sum + (unavailable.has(Number(page.n)) ? 0 : page.vision?.regions ?? 0), 0),
   }))
   return { content: current, complete, errors, cachedPages, regions, model }
 }

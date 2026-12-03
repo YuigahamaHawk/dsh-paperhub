@@ -56,6 +56,7 @@ export function readerPaths(dataDir = readerDataDir()) {
     original: (id, format) => join(dataDir, 'docs', String(id), `original.${format === 'epub' ? 'epub' : 'pdf'}`),
     thumb: (id) => join(dataDir, 'docs', String(id), 'thumb.jpg'),
     content: (id) => join(dataDir, 'docs', String(id), 'content.json'),
+    layoutProgress: (id) => join(dataDir, 'docs', String(id), 'layout-progress'),
     annotations: (id) => join(dataDir, 'docs', String(id), 'annotations.json'),
     aux: (id) => join(dataDir, 'docs', String(id), 'aux.json'),
   }
@@ -75,17 +76,11 @@ export async function ensureReaderDirs(paths) {
 const writeQueues = new Map()
 
 /** Resolve after every earlier write to the same path settled. */
-function enqueueWrite(path, operation) {
+export function serializePath(path, operation) {
   const previous = writeQueues.get(path) ?? Promise.resolve()
   const next = previous.then(operation, operation)
-  writeQueues.set(
-    path,
-    next.then(
-      () => undefined,
-      () => undefined,
-    ),
-  )
-  return next
+  writeQueues.set(path, next)
+  return next.finally(() => { if (writeQueues.get(path) === next) writeQueues.delete(path) })
 }
 
 /** Read and parse a JSON file; returns `fallback` when absent or corrupt. */
@@ -99,19 +94,19 @@ export async function readJsonFile(path, fallback) {
   }
 }
 
-/** Atomically write pretty JSON (tmp + fsync-less rename) serialized per path. */
-export function writeJsonFile(path, value) {
-  return enqueueWrite(path, async () => {
+/** Atomically write JSON (tmp + fsync-less rename) serialized per path. */
+export function writeJsonFile(path, value, indentation = 2) {
+  return serializePath(path, async () => {
     await mkdir(dirname(path), { recursive: true })
     const tmp = `${path}.${process.pid}.${Date.now()}.tmp`
-    await writeFile(tmp, JSON.stringify(value, null, 2), 'utf8')
+    await writeFile(tmp, JSON.stringify(value, null, indentation), 'utf8')
     await rename(tmp, path)
   })
 }
 
 /** Atomically write raw bytes, serialized per path. */
 export function writeBytesFile(path, bytes) {
-  return enqueueWrite(path, async () => {
+  return serializePath(path, async () => {
     await mkdir(dirname(path), { recursive: true })
     const tmp = `${path}.${process.pid}.${Date.now()}.tmp`
     await writeFile(tmp, bytes)

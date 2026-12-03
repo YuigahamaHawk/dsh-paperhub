@@ -191,7 +191,7 @@ async function main() {
       method: 'POST',
       body: JSON.stringify({ method: 'ai.chat', params: {
         messages: [{ role: 'user', content: 'Explain the labels' }],
-        context: { sourceKind: 'media', text: 'Figure 1 legend', figureImage: image },
+        context: { sourceKind: 'media', text: 'Figure 1 legend', passages: '[P7 · Results] A distant observation.', figureImage: image },
       } }),
     }))
     const stream = response.body.getReader()
@@ -200,6 +200,7 @@ async function main() {
     assert.match(decoder.decode((await stream.read()).value), /started/)
     assert.equal(input.figureImage, image)
     assert.match(input.system, /Selected source[\s\S]*Figure 1 legend/)
+    assert.match(input.system, /Supporting passages from the same document[\s\S]*\[P7 · Results\] A distant observation/)
     assert.equal(input.signal.aborted, false)
     await stream.cancel()
     assert.equal(input.signal.aborted, true)
@@ -209,6 +210,49 @@ async function main() {
     const response = await rpc('nope.nope')
     assert.equal(response.ok, false)
     assert.equal(response.error.code, 'unknown-method')
+  })
+
+  await test('paragraph review RPC caches individual valid decisions and retries omitted or duplicate ids', async () => {
+    const requests = []
+    const model = {
+      listProviders: () => [{ id: 'boundary-test', name: 'Test provider' }],
+      async *stream(options) {
+        assert.equal(options.model, 'text-review')
+        const message = options.messages.at(-1)
+        assert.deepEqual(message.content.map(value => value.type), ['text'])
+        const input = JSON.parse(message.content[0].text)
+        requests.push(input.boundaries.map(item => item.id))
+        const decisions = requests.length === 1
+          ? [{ id: 'p1-p2', decision: 'merge' }, { id: 'p2-p3', decision: 'merge' },
+            { id: 'p2-p3', decision: 'separate' }, { id: 'unknown', decision: 'merge' }, { id: 'p4-p5', decision: 'uncertain' }]
+          : input.boundaries.map(({ id }) => ({ id, decision: 'separate' }))
+        yield { type: 'text-delta', text: JSON.stringify({ decisions }) }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const ctx = { get: name => name === 'llm' ? model : { currentSelection: () => ({ provider: 'boundary-test', model: 'text-review' }) } }
+    const gateway = new AiGateway({ ctx, store })
+    const route = createRpcSurface({ store, ai: gateway, version: 'test' }).routes.find(item => item.path.endsWith('/stream'))
+    const boundaries = Array.from({ length: 4 }, (_, i) => ({
+      id: `p${i + 1}-p${i + 2}`, fromPage: i + 1, toPage: i + 2, tail: 'An earlier sentence.', head: 'The next sentence.',
+    }))
+    const review = async (boundaries, force = false) => {
+      const response = await route.fetch(new Request('http://local/api/dsh-reader/stream', {
+        method: 'POST',
+        body: JSON.stringify({ method: 'ai.paragraphBoundaries', params: { title: 'Fixture', boundaries, force } }),
+      }))
+      const frame = (await response.text()).split('\n\n').find(value => value.startsWith('event: done\n'))
+      assert.ok(frame)
+      return JSON.parse(frame.split('\n').find(line => line.startsWith('data: ')).slice(6)).value.decisions
+    }
+    const first = await review(boundaries)
+    assert.deepEqual(first.map(({ decision }) => decision), ['merge', undefined, undefined, 'uncertain'])
+    assert.ok(first[1].error && first[2].error)
+    const second = await review([...boundaries].reverse())
+    assert.deepEqual(second.map(({ decision }) => decision), ['uncertain', 'separate', 'separate', 'merge'])
+    assert.deepEqual(requests[1], ['p3-p4', 'p2-p3'])
+    assert.deepEqual(await review([boundaries[0]], true), [{ id: 'p1-p2', decision: 'separate' }])
+    assert.deepEqual(requests[2], ['p1-p2'])
   })
 
   await test('default model falls back to the DeepSeek account route when the API-key route has no key', async () => {

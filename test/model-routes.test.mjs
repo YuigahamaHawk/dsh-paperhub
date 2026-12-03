@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { canAskWithImage, decodeRoute, modelRouteOptions, withCurrentRoute } from '../client-src/model-routes.js'
 import { AiGateway } from '../host/ai.js'
 import { normalizeSettings } from '../host/store.js'
@@ -177,7 +178,7 @@ test('custom visual endpoint receives an image; model changes and force bypass c
     let body='';for await(const chunk of req)body+=chunk
     requests.push(JSON.parse(body))
     res.writeHead(200,{'content-type':'text/event-stream'})
-    const content=JSON.stringify({page:1,regions:[],textBlocks:[{ids:['body'],kind:'paragraph'}]})
+    const content=JSON.stringify({page:1,regions:[],textBlocks:[{ids:[1],kind:'paragraph'}]})
     res.end(`data: ${JSON.stringify({choices:[{delta:{content}}]})}\n\ndata: [DONE]\n\n`)
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
@@ -249,7 +250,7 @@ test('conflicting text ownership is repaired with the page image before the resu
   const settings={ai:{active:{vision:{providerId:'dsh',model:'flash'}},providers:[]}}
   const llm={listProviders:()=>[{id:'account',name:'Account'}],listModels:async()=>[{id:'flash',inputModalities:['text','image']}],stream:async function*(options){
     requests.push(options)
-    yield {type:'text-delta',text:JSON.stringify({page:1,regions:[{kind:'formula',bbox:[.1,.3,.9,.4],candidateIds:['eq']}],textBlocks:[{ids:[requests.length===1?'eq':'body'],kind:'paragraph'}]})}
+    yield {type:'text-delta',text:JSON.stringify({page:1,regions:[{kind:'formula',bbox:[.1,.3,.9,.4],candidateIds:[1]}],textBlocks:[{ids:[requests.length===1?1:2],kind:'paragraph'}]})}
     yield {type:'finish',reason:{kind:'stop'}}
   }}
   const ctx={get:name=>name==='llm'?llm:name==='attachments'?{saveImage:async()=>({attachmentId:'image'})}:name==='agentDefaultModel'?{currentSelection:()=>({provider:'account',model:'flash'})}:null}
@@ -259,4 +260,30 @@ test('conflicting text ownership is repaired with the page image before the resu
   assert.ok(requests.every(request=>request.messages.length===1&&request.messages[0].content.some(block=>block.type==='image')))
   assert.equal(result.pages[0].request.attempts,2)
   assert.equal(result.pages[0].error,undefined)
+  assert.deepEqual(result.pages[0].regions[0].candidateIds,['eq'])
+  assert.deepEqual(result.pages[0].textBlocks[0].ids,['body'])
+})
+
+test('the visual idle deadline follows inference output and distinguishes silence, total duration and user cancellation', async () => {
+  const llm = { async *stream({ signal, model }) {
+    if (model === 'silent') { await delay(2000, undefined, { signal }); return }
+    for (let i = 0; i < 4; i++) {
+      await delay(45, undefined, { signal })
+      yield i < 2 ? { type: 'reasoning-delta', text: 'working' } : { type: 'text-delta', text: 'ok' }
+      if (model === 'stalled') await delay(2000, undefined, { signal })
+    }
+  } }
+  const gateway = new AiGateway({ ctx: { get: name => name === 'llm' ? llm : null }, store: {} })
+  const call = (model, options = {}) => gateway.chatWithRoute({
+    messages: [{ role: 'user', content: 'page' }], route: { kind: 'dsh', provider: 'fixture', model },
+    idleTimeoutMs: 130, timeoutMs: 1700, ...options,
+  })
+  const [success] = await Promise.all([
+    call('progressing'),
+    assert.rejects(call('silent'), { code: 'model-idle-timeout', message: /No model output/ }),
+    assert.rejects(call('stalled'), { code: 'model-idle-timeout', message: /stalled/ }),
+    assert.rejects(call('progressing', { timeoutMs: 85 }), { code: 'model-timeout' }),
+    assert.rejects(call('silent', { signal: AbortSignal.timeout(20) }), { code: 'aborted', message: /cancelled/ }),
+  ])
+  assert.equal(success.text, 'okok')
 })

@@ -5,6 +5,7 @@ import { copyFile, readFile, readdir, rename, stat, mkdir } from 'node:fs/promis
 import { basename, extname, join } from 'node:path'
 import { DEEPSEEK_ACCOUNT_ROUTE } from '../shared/model-ref.js'
 import { DEFAULT_LIBRE_URL, normalizeLibreUrl, TRANSLATION_ENGINES } from '../shared/translation-engines.js'
+import { beginLayoutIndex, contentRevision, layoutRevision, materializeLayout, readContentRevision, readLayoutIndex, writeLayoutPage } from './layout-checkpoints.js'
 import {
   appendJsonLine,
   ensureReaderDirs,
@@ -14,6 +15,7 @@ import {
   readerPaths,
   removeFile,
   removeTree,
+  serializePath,
   writeBytesFile,
   writeJsonFile,
 } from './paths.js'
@@ -26,11 +28,19 @@ import {
   newId,
   nowMs,
   plainObject,
+  ReaderError,
   sha256,
   truncateBytes,
 } from './util.js'
 
 const LIBRARY_VERSION = 1
+
+function checkContentVersion(base, index, runId, expectedRevision) {
+  if ((runId !== undefined && (!runId || !base || index?.runId !== runId || index.base !== base)) ||
+    (expectedRevision !== undefined && expectedRevision !== layoutRevision(base, index))) {
+    throw new ReaderError('layout-conflict', 'The saved document changed. Reopen it before continuing.')
+  }
+}
 
 /** Default settings; deep-merged with whatever the user saved. */
 export function defaultSettings() {
@@ -501,7 +511,7 @@ export class ReaderStore {
     })
     if (doc === null) throw new Error('failed to register document')
     if (input.content !== undefined && input.content !== null) {
-      await writeJsonFile(this.paths.content(id), { version: 1, savedAt: nowMs(), content: input.content })
+      await this.writeContentBase(id, input.content)
     }
     if (typeof input.thumbDataUrl === 'string' && input.thumbDataUrl.startsWith('data:image/')) {
       const thumb = await this.saveCoverFromDataUrl(id, input.thumbDataUrl)
@@ -570,13 +580,13 @@ export class ReaderStore {
     return doc
   }
 
-  async removeDoc(id) {
-    const index = this.library.docs.findIndex((doc) => doc.id === id)
-    if (index < 0) throw new Error(`document ${id} not found`)
-    this.library.docs.splice(index, 1)
-    await this.persistLibrary()
-    await removeTree(this.paths.docDir(id))
-    return true
+  removeDoc(id) {
+    return this.withDocument(id, async () => {
+      this.library.docs.splice(this.library.docs.findIndex(doc => doc.id === id), 1)
+      await this.persistLibrary()
+      await removeTree(this.paths.docDir(id))
+      return true
+    })
   }
 
   originalPath(id) {
@@ -586,14 +596,62 @@ export class ReaderStore {
     return path
   }
 
-  async getContent(id) {
-    const doc = this.getDoc(id)
-    if (doc === null) return null
+  withDocument(id, operation) {
+    return serializePath(this.paths.docDir(id), () => {
+      const doc = this.getDoc(id)
+      if (!doc) throw new ReaderError('not-found', `document ${id} not found`)
+      return operation(doc)
+    })
+  }
+
+  // Called inside the document queue. The base and its checkpoint index form one logical value.
+  async readCurrentSnapshot(id) {
     const raw = await readJsonFile(this.paths.content(id), null)
-    const record = plainObject(raw)
-    const content = plainObject(record.content)
-    if (content === null || Object.keys(content).length === 0) return null
-    return content
+    if (!isPlainObject(raw?.content) || !Object.keys(raw.content).length) return {content: null, revision: null}
+    const dir = this.paths.layoutProgress(id)
+    const index = await readLayoutIndex(dir)
+    return {content: await materializeLayout(dir, raw, index), revision: layoutRevision(contentRevision(raw), index)}
+  }
+
+  getContentSnapshot(id) {
+    return serializePath(this.paths.docDir(id), () => this.getDoc(id)
+      ? this.readCurrentSnapshot(id) : {content: null, revision: null})
+  }
+
+  getContent(id) {
+    return this.getContentSnapshot(id).then(snapshot => snapshot.content)
+  }
+
+  async writeContentBase(id, content) {
+    const revision = newId(32)
+    await writeJsonFile(this.paths.content(id), { version: 1, revision, savedAt: nowMs(), content })
+    // If the process exits here the new revision already invalidates the old index.
+    await removeTree(this.paths.layoutProgress(id))
+    return revision
+  }
+
+  async checkedLayoutState(id, runId, expectedRevision) {
+    const [base,index] = await Promise.all([readContentRevision(this.paths.content(id)), readLayoutIndex(this.paths.layoutProgress(id))])
+    checkContentVersion(base, index, runId, expectedRevision)
+    return {base, index}
+  }
+
+  beginLayout(id, expectedRevision) {
+    return this.withDocument(id, async doc => {
+      if (doc.format !== 'pdf') throw new Error('Visual page checkpoints require a PDF')
+      const dir = this.paths.layoutProgress(id)
+      const {base,index} = await this.checkedLayoutState(id, undefined, expectedRevision)
+      if (!base) throw new Error('Document has no parsed content')
+      return beginLayoutIndex(dir, base, index)
+    })
+  }
+
+  saveLayoutPage(id, runId, page, meta) {
+    return this.withDocument(id, async doc => {
+      const {index} = await this.checkedLayoutState(id, runId ?? null)
+      if (doc.pageCount > 0 && page?.n > doc.pageCount) throw new Error('Layout page is outside this document')
+      return writeLayoutPage(this.paths.layoutProgress(id), index, page, meta)
+    })
   }
 
   /**
@@ -603,10 +661,22 @@ export class ReaderStore {
    * hash, so re-extraction (e.g. after an engine heuristic upgrade) reuses translations for
    * unchanged passages instead of spending the same tokens again.
    */
-  async saveContent(id, content) {
-    const doc = this.getDoc(id)
-    if (doc === null) throw new Error(`document ${id} not found`)
-    await writeJsonFile(this.paths.content(id), { version: 1, savedAt: nowMs(), content })
+  saveContentSnapshot(id, content, runId, expectedRevision) {
+    return this.withDocument(id, async doc => {
+      if (runId !== undefined || expectedRevision !== undefined) {
+        await this.checkedLayoutState(id, runId, expectedRevision)
+      }
+      const revision = await this.writeContentBase(id, content)
+      await this.updateContentMetadata(doc, content)
+      return {doc, revision}
+    })
+  }
+
+  saveContent(id, content, runId) {
+    return this.saveContentSnapshot(id, content, runId).then(snapshot => snapshot.doc)
+  }
+
+  async updateContentMetadata(doc, content) {
     doc.contentVersion = (doc.contentVersion ?? 0) + 1
     doc.updatedAt = nowMs()
     const meta = plainObject(content.meta)
@@ -617,7 +687,7 @@ export class ReaderStore {
     if (typeof content.pageCount === 'number') doc.pageCount = content.pageCount
     if (Array.isArray(content.toc)) doc.chapterCount = content.toc.length
     if (content.thumbDataUrl !== undefined && typeof content.thumbDataUrl === 'string') {
-      doc.cover = await this.saveCoverFromDataUrl(id, content.thumbDataUrl)
+      doc.cover = await this.saveCoverFromDataUrl(doc.id, content.thumbDataUrl)
     }
     await this.persistLibrary()
     return doc
@@ -645,29 +715,34 @@ export class ReaderStore {
   }
 
   /** Keep a one-generation backup of the current content before a destructive refinement. */
-  async backupContent(id) {
-    const doc = this.getDoc(id)
-    if (doc === null) throw new Error(`document ${id} not found`)
-    const raw = await readJsonFile(this.paths.content(id), null)
-    if (raw === null) throw new Error('document has no parsed content to back up')
-    await writeJsonFile(join(this.paths.docDir(id), 'content.backup.json'), raw)
-    return true
+  backupContent(id, runId, expectedRevision) {
+    return this.withDocument(id, async () => {
+      if (runId !== undefined || expectedRevision !== undefined) await this.checkedLayoutState(id, runId, expectedRevision)
+      const {content} = await this.readCurrentSnapshot(id)
+      if (!content) throw new Error('document has no parsed content to back up')
+      await writeJsonFile(join(this.paths.docDir(id), 'content.backup.json'), {version: 1, savedAt: nowMs(), content})
+      return true
+    })
   }
 
   /** Restore the pre-refinement content backup (used by "undo AI layout"). */
-  async restoreContent(id) {
-    const doc = this.getDoc(id)
-    if (doc === null) throw new Error(`document ${id} not found`)
-    const raw = await readJsonFile(join(this.paths.docDir(id), 'content.backup.json'), null)
-    const content = plainObject(raw).content
-    if (!isPlainObject(content)) throw new Error('no content backup exists for this document')
-    await writeJsonFile(this.paths.content(id), { version: 1, savedAt: nowMs(), content })
-    doc.contentVersion = (doc.contentVersion ?? 0) + 1
-    doc.updatedAt = nowMs()
-    if (typeof content.pageCount === 'number') doc.pageCount = content.pageCount
-    if (Array.isArray(content.toc)) doc.chapterCount = content.toc.length
-    await this.persistLibrary()
-    return content
+  restoreContentSnapshot(id) {
+    return this.withDocument(id, async doc => {
+      const raw = await readJsonFile(join(this.paths.docDir(id), 'content.backup.json'), null)
+      const content = plainObject(raw).content
+      if (!isPlainObject(content)) throw new Error('no content backup exists for this document')
+      const revision = await this.writeContentBase(id, content)
+      doc.contentVersion = (doc.contentVersion ?? 0) + 1
+      doc.updatedAt = nowMs()
+      if (typeof content.pageCount === 'number') doc.pageCount = content.pageCount
+      if (Array.isArray(content.toc)) doc.chapterCount = content.toc.length
+      await this.persistLibrary()
+      return {content, revision}
+    })
+  }
+
+  restoreContent(id) {
+    return this.restoreContentSnapshot(id).then(snapshot => snapshot.content)
   }
 
   async getAnnotations(id) {

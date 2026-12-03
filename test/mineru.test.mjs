@@ -58,6 +58,45 @@ test('table structure takes precedence over a missing or nonstandard caption lab
  const media=buildMediaIndex([{id:'table',kind:'figure',structure:'table',alt:'Reward specifications'},{id:'eq',kind:'formula',number:'7'}])
  assert.equal(media[0].kind,'table');assert.equal(media[1].kind,'formula')
 })
+
+test('a raster paragraph on a mixed page is readable once, with the original short native title and stable retry anchors',()=>{
+ const title=source('native-title','Notes',.1,.1,.25,.04)
+ const page={n:1,sourceBlocks:[title]}
+ const line=(index,bbox,content)=>({type:'text',index,bbox,content})
+ const body=line(1,[.1,.35,.7,.5],'Searchable scanned paragraph.')
+ const parsed={readerRasterBoxes:[[.05,.3,.95,.7]],blocks:[
+   line(0,[.09,.09,.4,.16],'Altered OCR of native title'),body,
+   {...body,index:2},line(3,[.1,.75,.8,.84],'Outside the scan.'),
+ ]}
+ const first=mineruPageLayout(page,parsed)
+ assert.deepEqual(first.sourceBlocks.map(b=>b.text),['Notes','Searchable scanned paragraph.'])
+ assert.equal(first.sourceBlocks[0],title)
+ const saved=applyVisionLayout({pages:[page]},{pages:[first]}).content.pages[0]
+ assert.deepEqual(saved.blocks.map(b=>b.text),first.sourceBlocks.map(b=>b.text))
+ const again=mineruPageLayout(saved,parsed)
+ assert.deepEqual(again.sourceBlocks,first.sourceBlocks)
+ const missedTitle=mineruPageLayout(page,{...parsed,blocks:[body]})
+ const recovered=applyVisionLayout({pages:[page]},{pages:[missedTitle]}).content.pages[0]
+ assert.deepEqual(recovered.blocks.map(b=>b.text),['Notes','Searchable scanned paragraph.'])
+ assert.throws(()=>mineruPageLayout(saved,{blocks:parsed.blocks}),/original raster locations/)
+ const nativeOnly=mineruPageLayout(page,{...parsed,readerRasterBoxes:[]})
+ assert.equal(nativeOnly.sourceBlocks,undefined)
+ assert.deepEqual(nativeOnly.textBlocks.map(g=>g.ids),[['native-title']])
+})
+
+test('unowned OCR overlapping a figure or a selectable line does not duplicate its contents on a hybrid page',()=>{
+ const page={n:1,sourceBlocks:[source('txt','Anchor',.1,.1,.18,.025)]}
+ const parsed={readerRasterBoxes:[[0,0,1,1]],blocks:[
+   {type:'text',index:0,bbox:[.09,.09,.3,.14],content:'Anchor'},
+   {type:'text',index:1,bbox:[.09,.09,.9,.2],content:'Duplicated body overlay'},
+   {type:'image',index:2,bbox:[.1,.3,.8,.8],content:[]},
+   {type:'text',index:3,bbox:[.2,.4,.7,.5],content:'Text inside the chart'},
+ ]}
+ const answer=mineruPageLayout(page,parsed)
+ assert.equal(answer.sourceBlocks,undefined)
+ assert.equal(answer.regions.length,1)
+ assert.deepEqual(answer.textBlocks.map(g=>g.ids),[['txt']])
+})
 test('chart bodies and chart captions form a figure without consuming the separate caption',()=>{
  const page={n:1,width:600,height:800,sourceBlocks:[source('plot','A B C axis values',.1,.1,.7,.3),source('caption','Figure 2: Experimental comparisons across conditions.',.1,.42,.7,.03)]}
  const parsed={blocks:[{type:'chart',index:0,bbox:[.09,.09,.82,.46],content:[{type:'chart_body',bbox:[.09,.09,.82,.41],content:'chart'},{type:'chart_caption',index:1,bbox:[.09,.42,.82,.46],content:page.sourceBlocks[1].text}]}]}

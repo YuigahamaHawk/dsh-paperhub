@@ -18,7 +18,7 @@ import { importPdf, PDF_ENGINE_VERSION } from './pdf-engine.js'
 import { applyLayoutPlan, buildLayoutWindows, LAYOUT_PLAN_VERSION } from './layout-plan.js'
 import { applyVisionLayout, VISION_LAYOUT_VERSION } from './vision-layout.js'
 import { renderVisionPages } from './vision-render.js'
-import { runVisualLayout, hasCurrentVisualLayout, hasFailedVisualLayout } from './layout-pipeline.js'
+import { runVisualLayout, hasCurrentVisualLayout, hasFailedVisualLayout, hasOnlyParagraphReviewFailures } from './layout-pipeline.js'
 import { applyFormulaLatex } from './layout.js'
 import { exportAllNotes, exportNotes, exportOriginal, exportSummary, exportText } from './export.js'
 import { debounce, downloadFile, uid } from './util.js'
@@ -125,6 +125,8 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
   const layoutRuns = React.useRef(new Set())
   const visionRuns = workspace.visionRuns
   const openSequence = React.useRef(0)
+  const layoutStartSequence = React.useRef(0)
+  const pendingInitialLayout = React.useRef(null)
   const readerSessions = workspace.readers
   const progressByDoc = workspace.progress
   const flushPending = React.useRef(() => undefined)
@@ -442,6 +444,7 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
       if (already && options.force !== true) return content
       if (Number(content.engineVersion ?? 0) < PDF_ENGINE_VERSION) return
       if (visionRuns.has(doc.id)) return
+      layoutStartSequence.current++
       const controller = new AbortController()
       visionRuns.set(doc.id, controller)
       diag?.report?.('ai-vision-start', { docId: doc.id, force: options.force === true })
@@ -453,9 +456,15 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
             workspace.applyReaderPatch?.(doc.id, { layoutProgress: next })
           },
           onContent: content => workspace.applyReaderPatch?.(doc.id, { content }),
+          onPageTiming: timing => diag?.report?.('visual-page-client-timing',{docId:doc.id,...timing}),
         })
         diag?.report?.('ai-vision-applied', { docId: doc.id, complete: result.complete, errors: result.errors, regions: result.regions, cachedPages: result.cachedPages, model: result.model })
-        toast(result.complete ? result.content.parser?.engine==='mineru'?t('parser.complete','Local structure parsing complete'):t('reader.visualComplete', 'AI visual layout complete') : t('reader.visualPartial', 'Some pages failed. Completed pages are saved; retry to continue.'), result.complete ? 'success' : 'error')
+        const message = result.complete
+          ? result.content.parser?.engine === 'mineru' ? t('parser.complete', 'Local structure parsing complete') : t('reader.visualComplete', 'AI visual layout complete')
+          : hasOnlyParagraphReviewFailures(result.content)
+            ? t('reader.visualParagraphsPartial')
+            : t('reader.visualPartial', 'Some pages failed. Completed pages are saved; retry to continue.')
+        toast(message, result.complete ? 'success' : 'error')
         return result.content
       } catch (error) {
         const message = String(error?.message ?? error)
@@ -469,6 +478,26 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
     },
     [api, applyReaderPatch, diag, layoutProgressByDoc, t, toast, visionRuns, workspace],
   )
+
+  const scheduleInitialLayout = React.useCallback((doc, content) => {
+    pendingInitialLayout.current = { doc, content, navigation: openSequence.current, starts: layoutStartSequence.current }
+  }, [])
+  React.useEffect(() => {
+    const pending = pendingInitialLayout.current
+    if (!pending || pending.doc.id !== state.doc?.id || pending.content !== state.content || state.view !== 'reader') return
+    // Wait for the committed reader to paint. Manual starts and later navigations supersede this request.
+    let timer
+    const frame = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        if (pendingInitialLayout.current !== pending) return
+        pendingInitialLayout.current = null
+        if (pending.navigation === openSequence.current && pending.starts === layoutStartSequence.current) {
+          visionLayout(pending.doc, pending.content).catch(() => undefined)
+        }
+      }, 0)
+    })
+    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer) }
+  }, [state.doc?.id, state.content, state.view, visionLayout])
 
   const extractContent = React.useCallback(
     async (doc, reason = 'open') => {
@@ -506,7 +535,7 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         if (workspace.applyReaderPatch !== applyReaderPatch) return content
         patchDocLocal(saved)
         if (doc.format === 'pdf') {
-          window.setTimeout(() => { visionLayout(doc, content).catch(() => undefined) }, 1200)
+          scheduleInitialLayout(doc,content)
         }
         return content
       } catch (error) {
@@ -521,23 +550,25 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         if (workspace.extractions.get(doc.id) === job) workspace.extractions.delete(doc.id)
       }
     },
-    [api, applyReaderPatch, diag, patchDocLocal, visionLayout, t, toast, workspace],
+    [api, applyReaderPatch, diag, patchDocLocal, scheduleInitialLayout, t, toast, workspace],
   )
 
   const openDoc = React.useCallback(
     async (id, options={}) => {
-      if (stateRef.current.doc?.id===id && stateRef.current.view==='reader') return
+      if (stateRef.current.doc?.id===id && stateRef.current.view==='reader') {
+        if (stateRef.current.openingDocId) {
+          openSequence.current++
+          setState(current => ({ ...current, openingDocId: null }))
+        }
+        return
+      }
       if (!options.resume && stateRef.current.openingDocId === id) return
       flushPending.current()
-      const sequence = ++openSequence.current
       const ids=normalizeTabs([...(options.tabs??stateRef.current.openDocIds),id])
       if(!ids.includes(id)){toast(t('tabs.limit','Close a document before opening another tab.'),'info');return}
-      workspace.activeDocId = id
-      setState((current) => ({
-        ...current, openDocIds: ids, view: 'reader', openingDocId: id, docLoading: true,
-        doc: null, content: null, aux: {}, annotations: [], translateStats: null,
-        layoutProgress: layoutProgressByDoc.get(id) ?? null,
-      }))
+      const sequence = ++openSequence.current
+      // Keep the visible document and its actions together until the new tab is ready.
+      setState(current => ({ ...current, openDocIds: ids, openingDocId: id }))
       if (!options.resume) saveOpenTabs(ids)
       try {
         const [{ doc, content }, annotationsResult, auxResult] = await Promise.all([
@@ -548,12 +579,14 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         if (sequence !== openSequence.current) return
         if (doc === null || doc === undefined) throw new Error('document not found')
         if (progressByDoc.has(id)) doc.progress = progressByDoc.get(id)
+        workspace.activeDocId = id
         setState((current) => ({
           ...current,
           doc,
           content,
           annotations: annotationSaves.peek(id) ?? annotationsResult?.annotations ?? [],
           aux: auxResult?.aux ?? {},
+          translateStats: null,
           docLoading: false,
           openingDocId: null,
           view: 'reader',
@@ -572,17 +605,19 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         } else if (doc.format === 'pdf') {
           if (!hasCurrentVisualLayout(content) && !hasFailedVisualLayout(content)) {
             // Render image pages after the first paint instead of blocking document open.
-            window.setTimeout(() => { visionLayout(doc, content).catch(() => undefined) }, 900)
+            scheduleInitialLayout(doc,content)
           }
         }
       } catch (error) {
         if (sequence !== openSequence.current) return
-        workspace.activeDocId = null
-        setState((current) => ({ ...current, view: 'library', openingDocId: null, docLoading: false }))
+        if (!stateRef.current.doc) workspace.activeDocId = null
+        setState(current => current.doc
+          ? { ...current, openingDocId: null }
+          : { ...current, view: 'library', openingDocId: null, docLoading: false })
         toast(`${t('toast.error', 'Something went wrong')}: ${error.message}`, 'error')
       }
     },
-    [api, annotationSaves, extractContent, layoutProgressByDoc, patchDocLocal, patchSettings, progressByDoc, saveOpenTabs, visionLayout, t, toast, workspace],
+    [api, annotationSaves, extractContent, layoutProgressByDoc, patchDocLocal, patchSettings, progressByDoc, saveOpenTabs, scheduleInitialLayout, t, toast, workspace],
   )
 
   const closeDoc = React.useCallback(() => {
@@ -603,9 +638,17 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
     visionRuns.get(id)?.abort()
     setState(value=>({...value,openDocIds:tabs}))
     saveOpenTabs(tabs)
-    if (workspace.activeDocId === id) {
+    if (current.openingDocId === id) {
       openSequence.current++
+      setState(value => ({ ...value, openingDocId: null }))
+    }
+    if (workspace.activeDocId === id) {
       workspace.activeDocId = null
+      if (current.openingDocId && tabs.includes(current.openingDocId)) {
+        setState(value => ({ ...value, doc: null, content: null, annotations: [], aux: {}, view: 'library', docLoading: false, translateStats: null }))
+        return
+      }
+      openSequence.current++
       setState(value => ({ ...value, doc: null, content: null, annotations: [], aux: {}, view: 'library', openingDocId: null, docLoading: false, translateStats: null }))
       if (nextId) openDoc(nextId, { tabs })
     }
@@ -620,8 +663,9 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         progressByDoc.delete(id)
         saveOpenTabs(stateRef.current.openDocIds.filter(value => value !== id))
         const wasActive = workspace.activeDocId === id
+        const wasOpening = stateRef.current.openingDocId === id
+        if (wasActive || wasOpening) openSequence.current++
         if (wasActive) {
-          openSequence.current++
           workspace.activeDocId = null
         }
         setState((current) => ({
@@ -630,7 +674,7 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
           openDocIds:current.openDocIds.filter(value=>value!==id),
           doc: current.doc?.id === id ? null : current.doc,
           view: wasActive ? 'library' : current.view,
-          openingDocId: wasActive ? null : current.openingDocId,
+          openingDocId: wasActive || wasOpening ? null : current.openingDocId,
           docLoading: wasActive ? false : current.docLoading,
           content: current.doc?.id === id ? null : current.content,
         }))
@@ -1070,6 +1114,12 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
           visionLayout(current.doc, current.content, { retryFailed: true }).catch(() => undefined)
         }
       },
+      resumeVisionLayout: () => {
+        const {doc,content}=stateRef.current
+        if (doc && content && content.visionLayoutStatus!=='complete' && !hasFailedVisualLayout(content)) {
+          visionLayout(doc,content).catch(()=>undefined)
+        }
+      },
       cancelLayout: () => { visionRuns.get(stateRef.current.doc?.id)?.abort() },
       loadFolders,
       foldersCreate,
@@ -1145,7 +1195,7 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         onDrop,
         onDropCapture: event => { if(Array.from(event.dataTransfer?.types??[]).includes('Files')) { dragDepth.current=0;setDragging(false) } },
       },
-      h(DocumentTabs,{docs:state.docs,ids:state.openDocIds,activeId:state.view==='reader'?(state.doc?.id??state.openingDocId):null,onLibrary:closeDoc,onOpen:openDoc,onClose:closeDocumentTab,onReorder:ids=>{setState(current=>({...current,openDocIds:ids}));saveOpenTabs(ids)},onSettings:()=>actions.openSettings('appearance'),status:h(SaveStatus,{connection,pending:annotationSaves.size>0,failed:annotationSaves.hasErrors,durable:annotationSaves.allDurable,onRetry:()=>api.reconnect?.().then(()=>annotationSaves.flush()).catch(()=>undefined),t}),t}),
+      h(DocumentTabs,{docs:state.docs,ids:state.openDocIds,activeId:state.view==='reader'?(state.doc?.id??state.openingDocId):null,openingId:state.openingDocId,onLibrary:closeDoc,onOpen:openDoc,onClose:closeDocumentTab,onReorder:ids=>{setState(current=>({...current,openDocIds:ids}));saveOpenTabs(ids)},onSettings:()=>actions.openSettings('appearance'),status:h(SaveStatus,{connection,pending:annotationSaves.size>0,failed:annotationSaves.hasErrors,durable:annotationSaves.allDurable,onRetry:()=>api.reconnect?.().then(()=>annotationSaves.flush()).catch(()=>undefined),t}),t}),
       h(
         'div',
         { className: 'dr-body' },
