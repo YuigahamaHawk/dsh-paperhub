@@ -1,4 +1,4 @@
-<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="Whale-chan sliding a red hardcover into a bookshelf" /></p>
+<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="Whale-chan looks back at the reader as she shelves a red hardcover" /></p>
 <h1 align="center">dsh-paperhub</h1>
 <p align="center">An AI-powered literature library and reader for DeepSeek Harness</p>
 <p align="center">

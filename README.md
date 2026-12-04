@@ -1,4 +1,4 @@
-<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="鲸鱼娘把一本红色精装书推入书架" /></p>
+<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="鲸鱼娘把红色精装书放回书架，回头望向读者" /></p>
 <h1 align="center">dsh-paperhub</h1>
 <p align="center">DeepSeek Harness 的智能文献库与阅读器</p>
 <p align="center">
