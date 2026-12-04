@@ -1,7 +1,8 @@
 import { validateInlineMath } from '../shared/inline-math.js'
+import { readInlineRecord } from '../shared/inline-math-record.js'
 
 export const LAYOUT_PLAN_VERSION = 6
-export const PARAGRAPH_BOUNDARY_PLAN_VERSION = 7
+export const PARAGRAPH_BOUNDARY_PLAN_VERSION = 8
 
 const TEXTUAL = new Set(['paragraph', 'list', 'caption', 'heading'])
 const FLOATS = new Set(['figure', 'table', 'algorithm', 'code', 'listing', 'caption', 'footnote', 'artifact'])
@@ -67,6 +68,14 @@ function hasFloatingGap(left, right, floats) {
   })
 }
 
+// In reading order a column wrap moves right to a disjoint column and back up
+// the page. Keep full-width blocks and aligned, side-by-side labels out.
+function wrapsToNextColumn(left, right) {
+  const a = mediaRect(left), b = mediaRect(right)
+  if (!a || !b || a.w < .16 || b.w < .16 || a.w > .57 || b.w > .57) return false
+  return b.x - a.x >= .20 && b.x >= a.x + a.w - .015 && a.y + a.h - b.y >= .20
+}
+
 function continuesSentence(left, right) {
   if (TERMINAL.test(left) || !right) return false
   if (CJK_END.test(left) && CJK_START.test(right)) return true
@@ -86,11 +95,11 @@ function continuesIndentedFlow(left, right, nearby) {
 
 function joinParagraphs(members) {
   let text = ''
-  const formulas = []
-  let origin
+  const formulas = [], gaps = []
+  let origin, legacyPending = false
   for (const { block } of members) {
     const original = String(block.text ?? ''), part = original.trim()
-    const record = block.parserInlineMath
+    const record = readInlineRecord(block.parserInlineMath,original)
     if (text && /[\p{L}][\u00ad\u2010-]$/u.test(text) && /^\p{Ll}/u.test(part) &&
         !/[\p{L}][-\u2010][\p{L}]+[-\u2010]$/u.test(text) && formulas.at(-1)?.end !== text.length) {
       text = text.slice(0, -1)
@@ -99,6 +108,11 @@ function joinParagraphs(members) {
     }
     if (record?.source === original && Array.isArray(record.segments)) {
       let offset = text.length - (original.length - original.trimStart().length)
+      for (const gap of record.gaps ?? []) {
+        const start = Math.max(text.length,offset + gap.start), end = Math.min(text.length + part.length,offset + gap.end)
+        if (start < end) gaps.push({...gap,start,end})
+      }
+      legacyPending ||= !!record.legacyPending
       for (const segment of record.segments) {
         const value = segment?.type === 'math' ? segment.source : segment?.text
         if (typeof value !== 'string') break
@@ -110,7 +124,7 @@ function joinParagraphs(members) {
     }
     text += part
   }
-  if (!formulas.length) return { text, parserInlineMath: undefined }
+  if (!formulas.length && !gaps.length && !legacyPending) return { text, parserInlineMath: undefined }
   const segments = []
   let offset = 0
   for (const { start, end, segment } of formulas) {
@@ -119,11 +133,10 @@ function joinParagraphs(members) {
     segments.push(segment)
     offset = end
   }
-  if (!offset) return { text, parserInlineMath: undefined }
   if (offset < text.length) segments.push({ type: 'text', text: text.slice(offset) })
   try {
     const record = validateInlineMath({ segments }, text, { sourceAlignedParser: true })
-    return { text, parserInlineMath: { ...record, origin, enabled: true, request: null } }
+    return { text, parserInlineMath: { ...record, origin, gaps, legacyPending, enabled: true, request: null } }
   } catch {
     return { text, parserInlineMath: undefined }
   }
@@ -143,7 +156,7 @@ export function restoreParagraphFlow(content) {
 
 function scanParagraphFlow(pages, inferContinuations, unavailable) {
   const entries = new Map(), edges = new Map(), pageNumbers = []
-  let previous = null, interrupted = false, previousPage = null
+  let previous = null, interrupted = false, mathGap = false, previousPage = null
   for (const [pageIndex, page] of pages.entries()) {
     if (previousPage !== null && Number(page.n) !== previousPage + 1) previous = null
     previousPage = Number(page.n)
@@ -162,24 +175,48 @@ function scanParagraphFlow(pages, inferContinuations, unavailable) {
         interrupted = true
         continue
       }
-      if (block.kind !== 'paragraph' || !String(block.text ?? '').trim()) {
+      if (inferContinuations && block.unassignedMathFragment) {
+        mathGap = true
+        continue
+      }
+      if (block.kind !== 'paragraph' || block.separateBody || !String(block.text ?? '').trim()) {
         previous = null
         continue
       }
       const entry = { block, pageIndex, order: entries.size }
       entries.set(block.id, entry)
-      if (previous) edges.set(block.id, { left: previous, right: entry, interrupted:
-        interrupted || previous.pageIndex !== pageIndex || hasFloatingGap(previous.block, block, floats) })
+      if (previous) {
+        const leftPage = pages[previous.pageIndex]
+        const hint = block.mineruContinuation
+        const from = hint?.from ?? (hint?.fromPage === Number(leftPage.n) ? leftPage.vision?.bodyTailSourceId : null)
+        const parserEdge = hint?.to === block.id && from === previous.block.id
+        // Unclaimed mathematical glyphs are kept on the page; neither endpoint
+        // may reach across them without the parser's matching source anchors.
+        if (parserEdge || (!mathGap && !hint)) edges.set(block.id, {
+          left: previous, right: entry, parserEdge,
+          columnWrap: previous.pageIndex === pageIndex && wrapsToNextColumn(previous.block, block),
+          interrupted: interrupted || previous.pageIndex !== pageIndex || hasFloatingGap(previous.block, block, floats),
+        })
+      }
       previous = entry
       interrupted = false
+      mathGap = false
     }
   }
   return { entries, edges, pageNumbers }
 }
 
-function localContinuation({ left, right, interrupted }, pages) {
-  if (!interrupted || hasIndent(right.block)) return false
-  if (continuesSentence(left.block.text.trimEnd(), right.block.text.trimStart())) return true
+function localContinuation({ left, right, interrupted, columnWrap, parserEdge }, pages) {
+  if ((!interrupted && !columnWrap && !parserEdge) || hasIndent(right.block)) return false
+  const tail = left.block.text.trimEnd(), head = right.block.text.trimStart()
+  // Column geometry alone also matches adjacent cards and short labels.
+  // Require prose or a syntactically open ending for a geometry-only wrap.
+  if (columnWrap && !interrupted && !parserEdge) {
+    if (TERMINAL.test(tail)) return false
+    const openEnding = OPEN_END.test(tail) && !/\p{Lu}$/u.test(tail)
+    if (!openEnding && !/\p{L}+\s+\p{L}+\s+\p{L}|\p{Script=Han}{4}/u.test(tail)) return false
+  }
+  if (continuesSentence(tail, head)) return true
   const nearby = [...pages[left.pageIndex].blocks, ...pages[right.pageIndex].blocks].filter(block => block.kind === 'paragraph')
   return continuesIndentedFlow(left.block, right.block, nearby) ? true : null
 }

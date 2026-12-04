@@ -1,4 +1,6 @@
-import { INLINE_MATH_VERSION, paragraphSourceRects, validateInlineMath } from '../shared/inline-math.js'
+import { INLINE_MATH_VERSION, hasInlineMathGaps, markUncoveredInlineMath, validateInlineMath } from '../shared/inline-math.js'
+import { combineInlineRecords, limitInlineCorrections, readInlineRecord } from '../shared/inline-math-record.js'
+import { paragraphCropPlan } from '../shared/inline-math-crops.js'
 import { INLINE_MATH_PROMPT } from './inline-math-prompt.js'
 import { ReaderError, sha256 } from './util.js'
 
@@ -7,14 +9,20 @@ function parse(text) {
   try { return JSON.parse(source) } catch { throw new Error('Return one complete valid JSON object') }
 }
 
-export async function refineInlineParagraph(gateway, { docId, blockId, source, images, force = false, ref, signal }) {
+export async function refineInlineParagraph(gateway, { docId, blockId, source, images, force = false, focusGaps = false, ref, signal }) {
   const { store, ctx } = gateway
   const check = () => { if (signal?.aborted) throw new ReaderError('aborted', 'Inline formula recognition cancelled') }
   check()
   const content = await store.getContent(docId)
   const block = content?.pages?.flatMap(p => p.blocks ?? []).find(b => b.id === blockId)
   if (!block || block.text !== source || !source?.trim() || source.length > 12000) throw new ReaderError('inline-source', 'Paragraph changed or has no supported PDF source; reopen it and retry')
-  const rects = paragraphSourceRects(content, block)
+  async function existing(currentBlock) {
+    const parser = readInlineRecord(currentBlock.parserInlineMath,source)
+    const stored = readInlineRecord((await store.getInlineMath?.(docId))?.[blockId],source)
+    return stored ? combineInlineRecords(parser,stored) : parser
+  }
+  const prior = await existing(block)
+  const {locations:rects,targets} = paragraphCropPlan(content,block,focusGaps && !force ? prior : null)
   if (!rects.length || rects.length > 4 || !Array.isArray(images) || images.length !== rects.length) throw new ReaderError('inline-image', 'The paragraph needs 1–4 original page crops')
   let route = gateway.resolveFor('vision', ref)
   if (route.kind === 'dsh') {
@@ -33,7 +41,7 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
     if (!raw || raw.length > 6 * 1024 * 1024) throw new ReaderError('inline-image', 'Invalid paragraph image')
     return raw
   })
-  const signature = sha256(JSON.stringify({ source, images: raws.map(sha256), rects }))
+  const signature = sha256(JSON.stringify({ source, images: raws.map(sha256), rects, targets }))
   const key = `inline-math-v${INLINE_MATH_VERSION}|${route.providerId}:${route.provider}:${route.model}|${sha256(INLINE_MATH_PROMPT)}|${signature}`
   const cached = force ? null : await store.getCachedReflow(key)
   if (cached) {
@@ -41,22 +49,25 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
     try { valid = validateInlineMath(cached, source) } catch { /* invalid cache is not a successful recognition */ }
     if (valid) {
       check()
-      const record = { ...cached, ...valid, enabled: true }
-      await store.setInlineMath(docId, blockId, record)
-      return { record, cached: true }
+      const record = markUncoveredInlineMath(combineInlineRecords(prior,{...cached,...valid,enabled:true,reviewedLegacy:true}))
+      if (!hasInlineMathGaps(record)) {
+        await store.setInlineMath(docId, blockId, record)
+        return { record, cached: true }
+      }
     }
   }
   const attachments = ctx.get?.('attachments')
   if (route.kind === 'dsh' && !attachments) throw new ReaderError('vision-unavailable', 'The image attachment service is unavailable')
   const saved = []
   for (const [index, raw] of raws.entries()) saved.push(route.kind === 'dsh'
-    ? await attachments.saveImage({ data: new Uint8Array(Buffer.from(raw, 'base64')), mediaType: 'image/jpeg', name: `paragraph-${rects[index].page}.jpg` })
+    ? await attachments.saveImage({ data: new Uint8Array(Buffer.from(raw, 'base64')), mediaType: 'image/jpeg', name: `paragraph-${rects[index].page}-${index+1}.jpg` })
     : { dataUrl: `data:image/jpeg;base64,${raw}` })
   const started = Date.now(), usages = []
   const receipt = () => ({ provider: actualProvider, model: route.model, routeLabel: actualModel,
     images: saved.length * usages.length, attempts: usages.length, usages, ms: Date.now() - started, at: Date.now() })
-  const input = JSON.stringify({ source, pages: rects.map(r => r.page) })
-  let record, repair = '', previous = '', actualModel = route.label, actualProvider = route.provider
+  const input = JSON.stringify({ source, pages: rects.map(r => r.page), ...(targets?{targets}:{}),
+    ...(hasInlineMathGaps(prior) ? {unresolved:prior.gaps?.map(g => ({start:g.start,end:g.end,exact:g.hint === undefined}))} : {}) })
+  let record, partial, repair = '', previous = '', actualModel = route.label, actualProvider = route.provider
   for (let attempt = 0; attempt < 2; attempt++) {
     check()
     const result = await gateway.chat({
@@ -67,17 +78,33 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
       maxTokens: Math.min(12000, Math.max(4096, source.length * 3)), temperature: 0, signal, timeoutMs: 120000,
     })
     usages.push(result.usage); actualModel = result.model; actualProvider = result.provider ?? route.provider
-    try { record = validateInlineMath(parse(result.text), source); break }
+    let parsed
+    try {
+      parsed=parse(result.text)
+      record=combineInlineRecords(partial,validateInlineMath(parsed,source))
+      break
+    }
     catch (error) {
-      if (attempt) { const failure = new ReaderError('inline-invalid', error.message); failure.readerUsage = receipt(); throw failure }
+      if(parsed) {
+        try {
+          const readable=validateInlineMath(parsed,source,{keepReadable:true})
+          if(readable.gaps?.length)partial=combineInlineRecords(partial,readable)
+        } catch { /* ambiguous source alignment cannot safely retain individual formulas */ }
+      }
+      if (attempt) {
+        if(partial?.maths){record=partial;break}
+        const failure = new ReaderError('inline-invalid', error.message); failure.readerUsage = receipt(); throw failure
+      }
       repair = error.message; previous = result.text
     }
   }
   check()
   const latest = await store.getContent(docId)
-  if (latest?.pages?.flatMap(p => p.blocks ?? []).find(b => b.id === blockId)?.text !== source) throw new ReaderError('inline-source', 'Paragraph changed during recognition; result was not applied')
-  record = { ...record, enabled: true, signature, request: receipt() }
-  await store.setCachedReflow(key, record)
+  const latestBlock = latest?.pages?.flatMap(p => p.blocks ?? []).find(b => b.id === blockId)
+  if (latestBlock?.text !== source) throw new ReaderError('inline-source', 'Paragraph changed during recognition; result was not applied')
+  const candidate = { ...limitInlineCorrections(record,targets), enabled: true, signature, request: receipt(), reviewedLegacy:true }
+  record = markUncoveredInlineMath(combineInlineRecords(await existing(latestBlock),candidate))
+  if (!hasInlineMathGaps(record)) await store.setCachedReflow(key, candidate)
   check()
   await store.setInlineMath(docId, blockId, record)
   return { record, cached: false }

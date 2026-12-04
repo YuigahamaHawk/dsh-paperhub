@@ -16,3 +16,40 @@ export function buildMediaIndex(blocks = []) {
     return [{ id: block.id, block, kind, captionId: caption?.id, caption: text, number: block.number, page: block.page }]
   })
 }
+
+// A continued table's printed caption keeps its physical page and source ID.
+// Change only reading order, leaving storage, retries and annotation anchors intact.
+export function tableReadingOrder(pages) {
+  const firstFragments = new Map()
+  for (const page of pages) for (const block of page.blocks ?? []) {
+    if (block.remoteTableCaption && !firstFragments.has(block.captionId)) firstFragments.set(block.captionId, block)
+  }
+  if (!firstFragments.size) return pages
+  const moves = new Map(), moved = new Set()
+  for (const page of pages) for (const caption of page.blocks ?? []) {
+    const first = firstFragments.get(caption.id)
+    if (caption.kind === 'caption' && first?.page < page.n) {
+      moves.set(first, caption)
+      moved.add(caption)
+    }
+  }
+  if (!moves.size) return pages
+  return pages.map(page => page.blocks?.some(b => moves.has(b) || moved.has(b))
+    ? { ...page, blocks: page.blocks.flatMap(b => moved.has(b) ? [] : moves.has(b) ? [moves.get(b), b] : [b]) } : page)
+}
+
+export function mediaCatalog(entries) {
+  const tables = new Map()
+  for (const entry of entries) if (entry.block.remoteTableCaption && entry.captionId) tables.set(entry.captionId, [])
+  const catalog = []
+  for (const entry of entries) {
+    if (entry.kind !== 'figure' && entry.kind !== 'table') continue
+    const parts = entry.kind === 'table' && tables.get(entry.captionId)
+    if (!parts) catalog.push(entry)
+    else {
+      if (!parts.length) catalog.push({ ...entry, parts })
+      parts.push(entry)
+    }
+  }
+  return catalog
+}

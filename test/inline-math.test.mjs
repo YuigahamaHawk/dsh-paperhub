@@ -9,6 +9,8 @@ import { eventStream, ReaderError } from '../host/util.js'
 import { splitTranslationText, translationIssue } from '../shared/translation-contract.js'
 import { AiGateway } from '../host/ai.js'
 import { ReaderStore } from '../host/store.js'
+import { paragraphCropPlan } from '../shared/inline-math-crops.js'
+import { parserInlineMath } from '../shared/parser-inline.js'
 
 const source = 'Let p d be a value. We define p = 100 D sum d = 1 D hat p d p d. This is the complete paragraph.'
 const answer = { segments: [
@@ -171,6 +173,44 @@ test('cross-page paragraph crops cover every original source run', () => {
   assert.deepEqual(rects.map(r => r.page), [1, 2]); assert.ok(rects[1].rect.w > .4)
 })
 
+function diagonalColumns() {
+  const left={id:'left',text:'The coefficient z₂ is known.',sourceRect:{x:.08,y:.835,w:.38,h:.03}}
+  const right={id:'right',text:'The ratio x/y follows.',sourceRect:{x:.57,y:.11175,w:.38,h:.03}}
+  const block={id:'left',kind:'paragraph',text:left.text+' '+right.text,sourceIds:['left','right']}
+  const content={pages:[{n:1,blocks:[block],sourceBlocks:[left,right]}]}
+  return {block,content,left,right}
+}
+
+test('diagonal columns keep all original ink in separate attachments without capturing the blank page center',()=>{
+  const {block,content,left,right}=diagonalColumns()
+  const crops=paragraphSourceRects(content,block)
+  const sum=crops.reduce((s,{rect})=>s+rect.w*rect.h,0)
+  assert.deepEqual(crops.map(c=>c.page),[1,1])
+  assert.ok(Math.abs(sum-.038784)<1e-8)
+  for(const run of [left,right]){
+    const r=run.sourceRect
+    assert.ok(crops.some(({rect:b})=>b.x<=r.x&&b.y<=r.y&&b.x+b.w>=r.x+r.w&&b.y+b.h>=r.y+r.h))
+  }
+  // Four pages still get at most four attachments, with coverage on every page.
+  const four={pages:[1,2,3,4].map(n=>({...content.pages[0],n}))}
+  assert.deepEqual(paragraphSourceRects(four,block).map(c=>c.page),[1,2,3,4])
+  assert.deepEqual(paragraphSourceRects({pages:[...four.pages,{...content.pages[0],n:5}]},block),[])
+  assert.deepEqual(paragraphSourceRects(content,{...block,sourceIds:[...block.sourceIds,'absent']}),[])
+})
+
+test('only uniquely positioned exact gaps can limit a correction to one source column',()=>{
+  const {block,content}=diagonalColumns(), start=block.text.indexOf('x/y'), gap={start,end:start+3}
+  const r={source:block.text,gaps:[gap]}
+  const cropped=paragraphCropPlan(content,block,r)
+  assert.deepEqual(cropped.targets,[gap]);assert.equal(cropped.locations.length,1)
+  assert.ok(cropped.locations[0].rect.x>.5)
+  for(const uncertain of [{...r,gaps:[{...gap,hint:'x/y'}]},{...r,legacyPending:true},{...r,source:'changed'}]){
+    assert.deepEqual(paragraphCropPlan(content,block,uncertain),{locations:paragraphSourceRects(content,block)})
+  }
+  const duplicated={...block,text:block.text+' '+content.pages[0].sourceBlocks[1].text}
+  assert.equal(paragraphCropPlan(content,duplicated,{...r,source:duplicated.text}).targets,undefined)
+})
+
 function gatewayFixture(reply = () => JSON.stringify(answer)) {
   const calls = [], records = {}, cache = new Map()
   const settings = { ai: { active: { vision: { providerId: 'dsh', model: '' } }, providers: [] } }
@@ -178,12 +218,33 @@ function gatewayFixture(reply = () => JSON.stringify(answer)) {
     stream: async function* (input) { calls.push(input); yield { type: 'text-delta', text: reply(calls.length) }; yield { type: 'finish', reason: { kind: 'stop' } } } }
   const ctx = { get: name => name === 'llm' ? llm : name === 'attachments' ? { saveImage: async () => ({ attachmentId: 'paragraph' }) } : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'account', model: 'text' }) } : null }
   const store = { getSettings: () => settings, getContent: async () => content,
+    getInlineMath: async () => records,
     getCachedReflow: async key => cache.get(key), setCachedReflow: async (key, value) => cache.set(key, value),
     setInlineMath: async (_id, id, value) => { records[id] = value } }
   return { gateway: new AiGateway({ ctx, store }), calls, records, settings, cache }
 }
 
 const input = { docId: 'doc', blockId: 'a', source, images: paragraphSourceRects(content, block).map(r => ({ ...r, imageBase64: 'eA==' })) }
+
+test('host recomputes focused crop coordinates before billing and cannot apply a visual change outside them',async()=>{
+  const {block,content}=diagonalColumns()
+  const t=content=>({type:'text',content}),m=content=>({type:'equation_inline',content})
+  const parser=parserInlineMath(block.text,[t('The coefficient '),m('z_2'),t(' is known. The ratio '),m('\\frac{y}{x}'),t(' follows.')])
+  block.parserInlineMath=parser
+  const f=gatewayFixture(()=>JSON.stringify({formulas:[
+    {source:'is',before:'coefficient z₂ ',latex:'is',confidence:1},
+    {source:'x/y',latex:'\\frac{x}{y}',confidence:1},
+  ]}))
+  f.gateway.store.getContent=async()=>content
+  const images=paragraphCropPlan(content,block,parser).locations.map(c=>({...c,imageBase64:'eA=='}))
+  const request={docId:'doc',blockId:block.id,source:block.text,focusGaps:true,images}
+  await assert.rejects(()=>f.gateway.inlineMath({...request,images:[{...images[0],rect:{...images[0].rect,x:.01}}]}),/does not match/)
+  assert.equal(f.calls.length,0)
+  const result=await f.gateway.inlineMath(request)
+  assert.equal(result.record.request.images,1)
+  assert.deepEqual(result.record.segments.filter(s=>s.type==='math').map(s=>s.source),['z₂','x/y'])
+  assert.deepEqual(result.record.gaps,[])
+})
 
 test('manual recognition sends paragraph images, repairs once, reuses cache, and force makes a new call', async () => {
   const f = gatewayFixture(n => n === 1 ? '{"segments":[]}' : JSON.stringify(answer))
@@ -203,6 +264,28 @@ test('invalid, stale or cancelled results are never applied as successful formul
   const controller = new AbortController(); controller.abort()
   await assert.rejects(() => f.gateway.inlineMath({ ...input, signal: controller.signal }), /cancelled/)
   assert.deepEqual(f.records, {})
+})
+
+test('repair keeps valid formulas from either response; partial or empty results cannot close a known gap or poison its cache',async()=>{
+  const text='The quotient x/y and the subscript z₂ are defined here.'
+  const item=(source,latex)=>({source,latex,confidence:.99})
+  const goodZ=item('z₂','z_2'),wrongX=item('x/y','\\frac{y}{x}'),goodX=item('x/y','\\frac{x}{y}')
+  const f=gatewayFixture(n=>JSON.stringify({formulas:n<3?[wrongX,goodZ]:n===3?[]:[goodX]}))
+  f.gateway.store.getContent=async()=>({pages:content.pages.map(p=>({...p,blocks:p.n===1?[{...block,text}]:[]}))})
+  const request={...input,source:text}
+  const first=await f.gateway.inlineMath(request)
+  assert.equal(first.record.maths,1);assert.equal(first.record.gaps.length,1)
+  assert.equal(first.record.segments.find(s=>s.type==='math').latex,'z_2')
+  assert.equal(f.cache.size,0)
+  const empty=await f.gateway.inlineMath(request)
+  assert.equal(empty.record.maths,1);assert.equal(empty.record.gaps.length,1)
+  assert.equal(f.cache.size,0)
+  const repaired=await f.gateway.inlineMath(request)
+  assert.deepEqual(repaired.record.segments.filter(s=>s.type==='math').map(s=>s.latex),[goodX.latex,goodZ.latex])
+  assert.deepEqual(repaired.record.gaps,[])
+  assert.equal(f.cache.size,1)
+  const resumed=await f.gateway.inlineMath(request)
+  assert.equal(resumed.cached,true);assert.equal(resumed.record.maths,2);assert.equal(f.calls.length,4)
 })
 
 test('simultaneous paragraph saves retain both independent results and original content', async () => {

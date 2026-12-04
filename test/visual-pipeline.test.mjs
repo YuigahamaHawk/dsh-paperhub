@@ -7,6 +7,7 @@ import { CONTENT_REVISION } from '../client-src/content-revision.js'
 import { validateVisionPage } from '../shared/vision-contract.js'
 import { visionPageNumbers } from '../client-src/vision-render.js'
 import { hasScanBodyInk, restoreEmptyScanPages } from '../client-src/scan-page.js'
+import { tableReadingOrder, mediaCatalog, buildMediaIndex } from '../shared/media-index.js'
 import { ReaderStore } from '../host/store.js'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,106 @@ function document(count = 3) {
   return { kind: 'pdf', pageCount: count, pages: Array.from({length: count}, (_, index) => ({ n: index + 1, blocks: [{id:`p${index + 1}`,kind:'paragraph',text:`Page ${index + 1} complete paragraph.`}] })) }
 }
 const renderPages = async ({pageNumbers, onPage}) => { for (const n of pageNumbers) await onPage({n, candidates:[{id:`p${n}`}], imageBase64:'test'}) }
+
+function continuedTableFixture({ printedMarker = 'Continued', changedHeader = false, interveningText = '' } = {}) {
+  const cell = (id, page, text, x, y) => ({ id, page, kind:'paragraph', text, sourceRect:{ x, y, w:.1, h:.015 } })
+  const makePage = (n, top, end) => {
+    const header = [cell('var'+n,n,'Symbol',.15,top), cell('desc'+n,n,changedHeader && n===2 ? 'Price' : 'Description',.42,top)]
+    const blocks = [...header,cell('row'+n,n,'Observation',.42,top+.04)]
+    const region = { id:'table', kind:'table', bbox:[.14,top,.82,end], candidateIds:blocks.map(b=>b.id) }
+    if (n===1 && printedMarker) { const more=cell('more',n,printedMarker,.6,end-.02); blocks.push(more); region.candidateIds.push(more.id) }
+    if (n===1 && interveningText) blocks.push({...cell('after',n,interveningText,.25,end+.02),kind:'heading'})
+    if (n===2) { blocks.push({...cell('cap',n,'Table 1. Notation.',.14,end+.01),kind:'caption'}); region.captionId='cap'; region.number='1' }
+    return { source:{n,sourceBlocks:blocks,blocks}, answer:{n,regions:[region],textBlocks:blocks.filter(b=>!region.candidateIds.includes(b.id)).map(b=>({kind:b.kind,ids:[b.id]}))} }
+  }
+  return [makePage(1,.5,.87),makePage(2,.08,.24)]
+}
+
+test('deferred visual tables share the original caption after out-of-order replies and a single-page retry', async () => {
+  const rows = continuedTableFixture()
+  const doc = {id:'two-pages'}
+  let broken = true, calls = []
+  const api = {rpc:async method=>legacyRpc(method),stream:async(method,{pages})=>{
+    assert.equal(method,'ai.visionLayout')
+    const n=pages[0].n
+    calls.push(n)
+    return {pages:[n===1 && broken ? {n,error:'render unavailable'} : rows[n-1].answer],model:'fixture'}
+  }}
+  const content={pages:rows.map(row=>row.source)}
+  const first=await runVisualLayout({api,doc,content,renderPages})
+  assert.equal(first.complete,false)
+  broken=false; calls=[]
+  const repaired=await runVisualLayout({api,doc,content:first.content,retryFailed:true,renderPages})
+  assert.deepEqual(calls,[1])
+  assert.equal(repaired.complete,true,JSON.stringify(repaired.errors))
+  const pages = repaired.content.pages
+  assert.equal(pages[1].blocks.find(b=>b.id==='cap').page,2)
+  const reading=tableReadingOrder(pages), all=reading.flatMap(p=>p.blocks)
+  assert.equal(reading[0].blocks[0].id,'cap')
+  assert.equal(all.filter(b=>b.id==='cap').length,1)
+  const [entry] = mediaCatalog(buildMediaIndex(all))
+  assert.deepEqual(entry.parts.map(p=>[p.page,p.captionId]),[[1,'cap'],[2,'cap']])
+  const reverse=async({pageNumbers,onPage})=>{for(const n of [...pageNumbers].reverse())await onPage({n,candidates:[{id:'cell'}],imageBase64:'test'})}
+  const full=await runVisualLayout({api,doc,content,renderPages:reverse})
+  assert.equal(full.complete,true)
+  assert.deepEqual(full.content.pages.map(p=>p.blocks),pages.map(p=>p.blocks))
+  // A retry may preserve the caption ID while replacing its table's headers.
+  const newRows=continuedTableFixture({changedHeader:true})
+  const retryApi={...api,stream:async(method,{pages})=>({pages:[newRows[pages[0].n-1].answer]})}
+  const toRetry={...full.content,visionLayoutStatus:'partial',visionLayoutErrors:[{page:2,message:'retry'}],
+    pages:[pages[0],{...pages[1],sourceBlocks:newRows[1].source.sourceBlocks}]}
+  const invalidated=await runVisualLayout({api:retryApi,doc,content:toRetry,retryFailed:true,renderPages})
+  assert.equal(invalidated.complete,false)
+  assert.ok(invalidated.errors.find(e=>e.page===1)?.brokenTableLink)
+  assert.equal(invalidated.content.pages[0].blocks[0].kind,'pageFigure')
+})
+
+test('matching table headings alone, a conflicting column name, or intervening prose cannot establish a continued table', async () => {
+  for (const options of [{printedMarker:false},{printedMarker:'Continued from the previous page'},
+    {changedHeader:true},{interveningText:'II. Results'},{interveningText:'A new and unrelated experiment starts here.'}]) {
+    const rows=continuedTableFixture(options)
+    const api={rpc:async method=>legacyRpc(method),stream:async(method,{pages})=>({pages:[rows[pages[0].n-1].answer]})}
+    const result=await runVisualLayout({api,doc:{id:'unrelated'},content:{pages:rows.map(r=>r.source)},renderPages})
+    assert.equal(result.complete,false)
+    assert.deepEqual(result.errors.map(e=>e.page),[1])
+    assert.equal(result.content.pages[0].blocks[0].kind,'pageFigure')
+  }
+})
+
+test('a three-page table keeps every crop with the one printed caption and a failed middle breaks the chain', async () => {
+  const [first, template] = continuedTableFixture()
+  const another = (n, middle) => {
+    const blocks = template.source.blocks.filter(b => !middle || b.kind !== 'caption').map(b => ({
+      ...b, page:n, id:b.kind === 'caption' ? b.id : b.id + '-' + n,
+    }))
+    if (middle) blocks.push({ id:'continued', kind:'paragraph', page:n, text:'Continued on the next page',
+      sourceRect:{x:.4,y:.85,w:.2,h:.012} })
+    const body = blocks.filter(b => b.kind !== 'caption')
+    const region = {kind:'table', bbox:[.14,.08,.82,middle ? .88 : .24], candidateIds:body.map(b => b.id),
+      ...(!middle && { captionId:'cap', number:'1' })}
+    return {source:{n,sourceBlocks:blocks,blocks},answer:{n,regions:[region],
+      textBlocks:blocks.filter(b=>b.kind==='caption').map(b=>({kind:'caption',ids:[b.id]}))}}
+  }
+  const rows = [first,another(2,true),another(3,false)], doc={id:'three-part-table'}
+  let failMiddle = false
+  const api = {rpc:async method=>legacyRpc(method),stream:async (method,{pages})=>{
+    const n=pages[0].n
+    return {pages:[failMiddle && n===2 ? {n,error:'unavailable'} : rows[n-1].answer]}
+  }}
+  const content = {pages:rows.map(row=>row.source)}
+  const result = await runVisualLayout({api,doc,content,renderPages})
+  assert.equal(result.complete,true,JSON.stringify(result.errors))
+  const blocks=tableReadingOrder(result.content.pages).flatMap(p=>p.blocks)
+  assert.equal(blocks[0].id,'cap')
+  const [entry]=mediaCatalog(buildMediaIndex(blocks))
+  assert.deepEqual(entry.parts.map(p=>p.page),[1,2,3])
+  failMiddle=true
+  const retry=await runVisualLayout({api,doc,renderPages,content:{...result.content,visionLayoutStatus:'partial',
+    visionLayoutErrors:[{page:2,message:'retry'}]},retryFailed:true})
+  assert.deepEqual(retry.errors.map(e=>e.page),[1,2])
+  assert.equal(retry.content.pages[0].blocks[0].kind,'pageFigure')
+})
+
 function legacyRpc(method) {
   if (method === 'content.beginLayout') throw Object.assign(new Error('Unknown reader method'), { code: 'unknown-method' })
   return {}

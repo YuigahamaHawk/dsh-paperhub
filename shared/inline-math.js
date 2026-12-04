@@ -1,7 +1,9 @@
 import katex from 'katex'
 import { mathMLCore } from './math-alphabet.js'
+import { verifyInlineEvidence } from './inline-math-evidence.js'
+import { paragraphCropPlan } from './inline-math-crops.js'
 
-export const INLINE_MATH_VERSION = 1
+export const INLINE_MATH_VERSION = 2
 export const MATH_TOKEN_RE = /⟦DSHMATH_[A-Z]+⟧/g
 
 export function inlineTokenTotal(request) {
@@ -100,11 +102,12 @@ export function inlineMathMarkup(latex) {
     .replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/g, ''))
 }
 
-export function validateInlineMath(value, source, {sourceAlignedParser=false}={}) {
+export function validateInlineMath(value, source, {sourceAlignedParser=false,keepReadable=false}={}) {
   if (Array.isArray(value?.formulas)) value = { segments: formulaSegments(value.formulas, source) }
   if (!value || !Array.isArray(value.segments) || value.segments.length > 300) throw new Error('Return a segments array')
   if (!value.segments.every(s => s?.type === 'text' && typeof s.text === 'string' || s?.type === 'math' && typeof s.source === 'string' && s.source.trim() && typeof s.latex === 'string')) throw new Error('Use only valid text and math segments')
   let restored = '', maths = 0
+  const gaps=[]
   const segments = alignWhitespace(value.segments, source).map(segment => {
     if (segment?.type === 'text' && typeof segment.text === 'string') {
       restored += segment.text
@@ -112,11 +115,16 @@ export function validateInlineMath(value, source, {sourceAlignedParser=false}={}
     }
     if (segment?.type !== 'math' || typeof segment.source !== 'string' || !segment.source || typeof segment.latex !== 'string') throw new Error('Each math segment needs its exact source and LaTeX')
     const latex = segment.latex.trim().replace(/^\$+|\$+$/g, '')
-    inlineMathMarkup(latex)
     const confidence = Number(segment.confidence)
-    if (sourceAlignedParser ? segment.alignment!=='unique-prose-context' : !Number.isFinite(confidence) || confidence < 0.8 || confidence > 1) throw new Error('A formula is not confidently readable; leave uncertain text unchanged')
-    const numbers = [...segment.source.normalize('NFKC').matchAll(/\d+(?:\.\d+)?/g)].map(m => m[0])
-    if (numbers.some(n => !latex.includes(n))) throw new Error('A formula omitted a visible source number')
+    try {
+      if (sourceAlignedParser ? segment.alignment!=='unique-prose-context' : !Number.isFinite(confidence) || confidence < 0.8 || confidence > 1) throw new Error('A formula is not confidently readable; leave uncertain text unchanged')
+      verifyInlineEvidence(segment.source, inlineMathMarkup(latex), inlineMathMarkup)
+    } catch(error) {
+      if(!keepReadable)throw error
+      gaps.push({start:restored.length,end:restored.length+segment.source.length})
+      restored += segment.source
+      return {type:'text',text:segment.source}
+    }
     restored += segment.source; maths++
     return { type: 'math', source: segment.source, latex, ...(sourceAlignedParser?{alignment:'unique-prose-context'}:{confidence}) }
   })
@@ -125,7 +133,7 @@ export function validateInlineMath(value, source, {sourceAlignedParser=false}={}
     while (at < source.length && source[at] === restored[at]) at++
     throw new Error(`Reproduce the source EXACTLY. First mismatch at offset ${at}: expected ${JSON.stringify(source.slice(Math.max(0, at - 24), at + 36))}, received ${JSON.stringify(restored.slice(Math.max(0, at - 24), at + 36))}. Return only formulas with exact source fragments; the program preserves all prose.`)
   }
-  return { version: INLINE_MATH_VERSION, source, segments, maths }
+  return { version: INLINE_MATH_VERSION, source, segments, maths, ...(gaps.length?{gaps}:{}) }
 }
 
 function tokenAt(index) {
@@ -161,14 +169,39 @@ export function mathTokenIssue(source, translation) {
 const paragraphKinds = new Set(['paragraph', 'caption', 'quote', 'footnote', 'list'])
 const mathSignal = /[=≠≈≡≤≥∈∉∑∏∫√∞∂∇±×÷↦↔→←ℝℤℕ²³⁰-⁹₀-₉]|\\(?:frac|sum|int|sqrt|mathbb)\b|\b[A-Za-z][_^][A-Za-z0-9{]|\b(?:let|denote)\s+[A-Za-zα-ωΑ-Ω](?:\s+[A-Za-zα-ω0-9]{1,2})?\s+(?:be|denote|represent)/iu
 
+const explicitMath = /(?<![\p{L}\p{N}_])[\p{Script=Latin}\p{Script=Greek}](?:[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹]+|[_^](?:[\p{L}\d]|\{[\p{L}\d]{1,8}\})|\s*(?:[=≤≥≠±∓+]|[/⁄∕])\s*(?:[\p{Script=Latin}\p{Script=Greek}]|\d+(?:\.\d+)?))(?![\p{L}\p{N}_])/gu
+function visibleFormulas(text) {
+  // Mask URLs without moving offsets into the unmodified paragraph.
+  const searchable=text.replace(/https?:\/\/\S+/gi,url=>' '.repeat(url.length))
+  return Array.from(searchable.matchAll(explicitMath),match=>({start:match.index,end:match.index+match[0].length}))
+}
+export const hasInlineMathSignal = text => mathSignal.test(text.replace(/https?:\/\/\S+/gi,'')) || visibleFormulas(text).length>0
+export const hasInlineMathGaps = record => !!(record?.gaps?.length || record?.legacyPending)
+
+/** A sparse model reply can omit a clearly printed formula even when its
+ * returned formulas validate. Keep such source ranges eligible on retry. */
+export function markUncoveredInlineMath(record) {
+  const gaps=[...record.gaps??[]]
+  let offset=0
+  for(const segment of record.segments){
+    if(segment.type==='text')for(const range of visibleFormulas(segment.text)){
+      const start=offset+range.start,end=offset+range.end
+      if(!gaps.some(g=>g.hint===undefined&&g.start<=start&&g.end>=end))gaps.push({start,end})
+    }
+    offset+=(segment.type==='text'?segment.text:segment.source).length
+  }
+  return {...record,gaps}
+}
+
 export function isInlineMathParagraph(block) {
   return paragraphKinds.has(block?.kind) && typeof block.text === 'string' && !!block.text.trim() && !block.html
 }
 
 export function inlineMathBatchBlocks(content, entries) {
   return (content?.pages ?? []).flatMap(page => page.blocks ?? []).filter(block => {
-    if (!isInlineMathParagraph(block) || block.text.length > 12000 || !mathSignal.test(block.text.replace(/https?:\/\/\S+/gi, ''))) return false
-    if (block.parserInlineMath?.source === block.text || entries?.[block.id]?.record?.source === block.text || entries?.[block.id]?.pending) return false
+    if (!isInlineMathParagraph(block) || block.text.length > 12000 || entries?.[block.id]?.pending) return false
+    const record = [entries?.[block.id]?.record,block.parserInlineMath].find(item => item?.source === block.text)
+    if (record ? !hasInlineMathGaps(record) || record.enabled === false : !hasInlineMathSignal(block.text)) return false
     const rects = paragraphSourceRects(content, block)
     return rects.length > 0 && rects.length <= 4
   })
@@ -176,17 +209,5 @@ export function inlineMathBatchBlocks(content, entries) {
 
 /** Original text runs provide the source location, including merged cross-page paragraphs. */
 export function paragraphSourceRects(content, block) {
-  const ids = new Set([block.id, ...(block.sourceIds ?? [])])
-  const pages = []
-  for (const page of content?.pages ?? []) {
-    const runs = (page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks ?? []).filter(b => ids.has(b.id))
-    const rects = runs.flatMap(b => b.sourceRects?.length ? b.sourceRects : [b.sourceRect ?? b.rect]).filter(Boolean)
-    if (!rects.length) continue
-    const x = Math.max(0, Math.min(...rects.map(r => r.x)) - 0.012)
-    const y = Math.max(0, Math.min(...rects.map(r => r.y)) - 0.009)
-    const right = Math.min(1, Math.max(...rects.map(r => r.x + r.w)) + 0.012)
-    const bottom = Math.min(1, Math.max(...rects.map(r => r.y + r.h)) + 0.009)
-    if (right > x && bottom > y) pages.push({ page: page.n, rect: { x, y, w: right - x, h: bottom - y } })
-  }
-  return pages
+  return paragraphCropPlan(content,block).locations
 }

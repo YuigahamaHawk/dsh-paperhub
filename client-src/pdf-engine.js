@@ -19,6 +19,7 @@ import {
 } from './reflow.js'
 import { pdfBookmarkTarget } from './toc.js'
 import { viewportTextItems, unionRects } from './pdf-geometry.js'
+import { includeNativeCaptionLabels } from './pdf-caption-labels.js'
 
 /** Hard extraction limits (see PdfContent meta in DESIGN.md). */
 export const DEFAULT_PDF_LIMITS = { maxPages: 800, maxChars: 12_000_000 }
@@ -986,7 +987,8 @@ export async function importPdf(arrayBuffer, opts = {}) {
     let formulaCount = 0
     let pageFigureCount = 0
     for (const page of extracted) {
-      const pageLines = dropArtifactLines(stripRepeatedMargins(page.lines, page.height, repeated))
+      const pageLinesWithMarginsRemoved = stripRepeatedMargins(page.lines, page.height, repeated)
+      const pageLines = dropArtifactLines(pageLinesWithMarginsRemoved)
       if (pageLines.length === 0) {
         // Scanned/image-only page: show the page itself instead of a blank reflow page.
         pages.push({ n: page.n, blocks: [{ id: `p${page.n}page`, kind: 'pageFigure', text: '', page: page.n, rect: { x: 0, y: 0, w: 1, h: 1 } }] })
@@ -1067,7 +1069,9 @@ export async function importPdf(arrayBuffer, opts = {}) {
       }
       // Preserve text BEFORE formula merging, figure suppression or cross-page
       // heuristics. The visual model must be able to correct those decisions.
-      sourcePages.set(page.n, { width: page.width, height: page.height, geometryVersion: 1, fontSize: pageMedianFontSize, equationNumbers: page.equationNumbers, sourceBlocks })
+      sourcePages.set(page.n, { width: page.width, height: page.height, geometryVersion: 1, fontSize: pageMedianFontSize,
+        equationNumbers: page.equationNumbers, sourceBlocks: includeNativeCaptionLabels(page.n, sourceBlocks, pageLinesWithMarginsRemoved),
+        nativeCaptionLabelsChecked: true })
       const referencePage = looksLikeReferencesPage(blocks)
       const preparedBlocks = referencePage
         ? blocks.map((block) => (block.kind === 'formula' ? { ...block, kind: 'paragraph' } : block))

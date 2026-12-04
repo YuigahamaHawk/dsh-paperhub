@@ -1,16 +1,9 @@
-import {validateInlineMath,inlineMathMarkup} from './inline-math.js'
+import {validateInlineMath} from './inline-math.js'
+import { readInlineRecord, combineInlineRecords } from './inline-math-record.js'
 
 const canonical=value=>String(value??'').normalize('NFKC').replace(/\s|\u00ad/g,'')
-const variables=value=>new Set(String(value).normalize('NFKC').match(/[A-Za-z\p{Script=Greek}]/gu)??[])
-function preservesNativeVariables(source,latex){
-  // OCR-only source may already contain LaTeX. Native glyphs provide an independent check.
-  if(source.includes('\\'))return true
-  const rendered=inlineMathMarkup(latex).replace(/<[^>]+>/g,'').replace(/&(?:amp|lt|gt|quot|apos);/g,''),before=variables(source),after=variables(rendered)
-  return before.size===after.size&&[...before].every(char=>after.has(char))
-}
-
 /** Only replace math uniquely delimited by the parser's unchanged surrounding prose. */
-export function parserInlineMath(source,content,parserVersion='unknown'){
+export function parserInlineMath(source,content,parserVersion='unknown',{keepUnresolved=false}={}){
   if(!Array.isArray(content))return null
   const spans=[]
   for(const item of content){
@@ -20,11 +13,12 @@ export function parserInlineMath(source,content,parserVersion='unknown'){
   }
   let searchable='',offset=0;const starts=[],ends=[]
   for(const char of source){for(const unit of canonical(char)){searchable+=unit;for(let i=0;i<unit.length;i++){starts.push(offset);ends.push(offset+char.length)}}offset+=char.length}
-  const located=[]
+  const located=[],unlocated=[]
   for(let i=0;i<spans.length;i++){
     if(spans[i].type!=='equation_inline')continue
+    const hint={index:i,latex:spans[i].content}
     const before=canonical(spans[i-1]?.type==='text'?spans[i-1].content:'').slice(-96),after=canonical(spans[i+1]?.type==='text'?spans[i+1].content:'').slice(0,96)
-    if(before.length+after.length<12)continue
+    if(before.length+after.length<12){unlocated.push(hint);continue}
     const from=[]
     if(before){for(let at=searchable.indexOf(before);at>=0&&from.length<40;at=searchable.indexOf(before,at+1))from.push(at+before.length)}
     else if(i===0)from.push(0)
@@ -35,25 +29,37 @@ export function parserInlineMath(source,content,parserVersion='unknown'){
       else if(i===spans.length-1&&searchable.length-start<=240)finish.push(searchable.length)
       for(const end of finish)if(end>start&&starts[start]!==undefined&&ends[end-1]!==undefined)matches.push({start:starts[start],end:ends[end-1]})
     }
-    if(matches.length===1)located.push({...matches[0],latex:spans[i].content})
+    if(matches.length===1)located.push({...matches[0],...hint})
+    else unlocated.push(hint)
   }
+  const gaps = unlocated.map(hint => {
+    const start=located.findLast(item => item.index < hint.index)?.end ?? 0
+    const end=located.find(item => item.index > hint.index)?.start ?? source.length
+    return {start:start<end?start:0,end:start<end?end:source.length,hint:hint.latex}
+  })
   located.sort((a,b)=>a.start-b.start)
   const segments=[];let at=0
   for(const item of located){
-    if(item.start<at)continue
+    if(item.start<at){gaps.push({start:item.start,end:item.end});continue}
     const math={type:'math',source:source.slice(item.start,item.end),latex:item.latex,alignment:'unique-prose-context'}
-    try{validateInlineMath({segments:[math]},math.source,{sourceAlignedParser:true});if(!preservesNativeVariables(math.source,math.latex))continue}catch{continue}
+    try{validateInlineMath({segments:[math]},math.source,{sourceAlignedParser:true})}catch{gaps.push({start:item.start,end:item.end});continue}
     if(item.start>at)segments.push({type:'text',text:source.slice(at,item.start)})
     segments.push(math);at=item.end
   }
-  if(!segments.length)return null
+  if(!segments.length&&(!keepUnresolved||!gaps.length))return null
   if(at<source.length)segments.push({type:'text',text:source.slice(at)})
-  try{return{...validateInlineMath({segments},source,{sourceAlignedParser:true}),enabled:true,origin:{engine:'mineru',parserVersion,alignment:'unique-prose-context'},request:null}}catch{return null}
+  try{return{...validateInlineMath({segments},source,{sourceAlignedParser:true}),gaps,enabled:true,origin:{engine:'mineru',parserVersion,alignment:'unique-prose-context'},request:null}}catch{return null}
 }
 
 export function contentInlineRecords(content,manual={}){
   const blocks=Array.isArray(content?.blocks)?content.blocks:(content?.pages??[]).flatMap(page=>page.blocks??[]),result={},byId=new Map(blocks.map(block=>[block.id,block]))
-  for(const block of blocks)if(block.parserInlineMath?.source===block.text)result[block.id]=block.parserInlineMath
-  for(const [id,record] of Object.entries(manual))if(!byId.has(id)||record?.source===byId.get(id).text)result[id]=record
+  for(const block of blocks){
+    const record=readInlineRecord(block.parserInlineMath,block.text)
+    if(record)result[block.id]=record
+  }
+  for(const [id,saved] of Object.entries(manual)){
+    const block=byId.get(id),record=block&&readInlineRecord(saved,block.text)
+    if(record)result[id]=combineInlineRecords(result[id],record)
+  }
   return result
 }

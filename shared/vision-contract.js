@@ -57,6 +57,19 @@ export function validateVisionPage(parsed, page) {
     const error = new Error(`Ambiguous visual ownership: ${[...new Set(conflicts)].slice(0, 24).join(', ')} appear in both region candidateIds and textBlocks. Assign EACH LINE to exactly one role. Formula lines belong only in a formula; surrounding explanation lines belong only in textBlocks.`)
     error.code = 'vision-ownership'; throw error
   }
+  // Caption references and fixes point to existing text, but each source line
+  // can be consumed by only one group in reading order, including legacy groups.
+  const consumed = new Set()
+  for (const group of [...textBlocks.map(block => block.ids), ...paragraphs]) {
+    for (const id of group) {
+      if (consumed.has(id)) {
+        const error = new Error(`Ambiguous text ownership: ${id} occurs in multiple text groups. Assign this line to exactly one group in reading order.`)
+        error.code = 'vision-ownership'
+        throw error
+      }
+      consumed.add(id)
+    }
+  }
   const classified = new Set([...owners.keys(), ...textBlocks.flatMap(group => group.ids), ...regions.map(region => region.captionId).filter(Boolean), ...paragraphs.flat(), ...captionFixes.map(fix => fix.id)])
   const missing = [...known].filter(id => !classified.has(id))
   if (missing.length) {

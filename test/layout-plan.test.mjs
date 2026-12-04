@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { applyLayoutPlan, buildLayoutWindows, paragraphBoundaries } from '../client-src/layout-plan.js'
+import { applyVisionLayout } from '../client-src/vision-layout.js'
+import { mineruLayout } from '../shared/mineru-layout.js'
 
 const results = []
 function test(name, fn) {
@@ -150,6 +152,66 @@ test('original float geometry and source-aligned math survive regrouping and ret
   assert.deepEqual(merged.parserInlineMath.segments.filter(segment => segment.type === 'math').map(segment => segment.source), ['x', 'y'])
   assert.deepEqual(first.pages[0].blocks[1], figure)
   assert.deepEqual(applyLayoutPlan(first, null, { inferContinuations: true }).content, first)
+})
+
+test('same-page columns join open prose locally and leave complete paragraphs and ambiguous labels alone', () => {
+  const left = { id: 'left', kind: 'paragraph', text: 'The method retains', sourceRect: { x: .08, y: .79, w: .4, h: .1 } }
+  const right = { id: 'right', kind: 'paragraph', text: 'all calibrated measurements.', sourceRect: { x: .53, y: .1, w: .4, h: .12 } }
+  const run = (a, b, before = []) => {
+    const pages = [{ n: 1, blocks: [...before, a, b] }]
+    assert.deepEqual(paragraphBoundaries(pages, new Set()), [])
+    return applyLayoutPlan({ pages }, null, { inferContinuations: true }).merged
+  }
+  assert.equal(run(left, right), 1)
+  assert.equal(run({ ...left, text: 'The results were consistent.' }, { ...right, text: 'Further studies are needed.' }), 0)
+  const lines = (x, y, indent = 0) => [{ x: x+indent, y, w: .38-indent, h: .015 }, { x, y: y+.025, w: .38, h: .015 }]
+  assert.equal(run(
+    { ...left, text: 'The model from these evaluation rounds was selected.', sourceRects: lines(.08, .79) },
+    { ...right, text: 'Training epochs were empirically validated.', sourceRects: lines(.53, .1) },
+    [{ id: 'before', kind: 'paragraph', text: 'Earlier material.', sourceRects: lines(.08, .6, .025) }],
+  ), 0)
+  assert.equal(run({ ...left, text: 'Ablation A' }, { ...right, text: 'pH measurements.' }), 0)
+  assert.equal(run(left, { ...right, sourceRect: { ...right.sourceRect, y: .79 } }), 0)
+  assert.equal(run(left, { ...right, sourceRect: { ...right.sourceRect, x: .08 } }), 0)
+})
+
+test('MinerU physical text hints survive recognition and bind to the retained tail on a single-page retry', () => {
+  const pdf = (id, text, x, y, w) => ({ id, kind: 'paragraph', text, sourceRect: { x, y, w, h: .04 } })
+  const parserBlock = (run, continues = false) => {
+    const { x, y, w, h } = run.sourceRect
+    return { type: 'text', bbox: [x, y, x+w, y+h], content: [{ type: 'text', content: run.text }], continues_prev: continues }
+  }
+  const left = pdf('left', 'Several research groups have attempted', .08, .85, .4)
+  const right = pdf('right', 'to study this process in a realistic setting. This approach', .53, .1, .4)
+  const symbol = pdf('symbol', '∥x', .02, .6, .02)
+  const next = pdf('next', 'allows heterogeneity in the experimental conditions.', .11, .08, .75)
+  const pages = [{ n: 1, blocks: [left, right, symbol] }, { n: 2, blocks: [next] }]
+  const parsedPages = [{ page_idx: 0, blocks: [parserBlock(left), parserBlock(right, true)] }, { page_idx: 1, blocks: [parserBlock(next, true)] }]
+  let current = { pages }
+  for (const i of [0, 1]) {
+    const layout = mineruLayout({ pages: [pages[i]] }, { pages: [parsedPages[i]] })
+    current = applyVisionLayout(current, layout).content
+  }
+  assert.deepEqual(current.pages[0].blocks[1].mineruContinuation, { to: 'right', from: 'left' })
+  assert.equal(current.pages[0].vision.bodyTailSourceId, 'right')
+  assert.equal(current.pages[0].blocks[2].unassignedMathFragment, true)
+  const flow = input => applyLayoutPlan(input, null, { inferContinuations: true }).content
+  const merged = flow(current)
+  assert.equal(merged.pages[0].blocks[0].text, [left.text, right.text, next.text].join(' '))
+  assert.deepEqual(merged.pages[0].blocks.map(b => b.id), ['left', 'symbol'])
+  assert.deepEqual(merged.pages[0].blocks[0].sourceIds, ['left', 'right', 'next'])
+  assert.deepEqual(flow(merged), merged)
+  const float = { id: 'float', kind: 'figure', structure: 'table' }
+  const withTable = { ...current, pages: [{ ...current.pages[0], blocks: [...current.pages[0].blocks, float] }, current.pages[1]] }
+  assert.ok(flow(withTable).pages[0].blocks[0].text.includes(next.text))
+  assert.ok(flow(withTable).pages[0].blocks.some(block => block.id === 'float'))
+  for (const barrier of [{ id: 'actual', kind: 'paragraph', text: 'A different reading flow.' },
+    { id: 'section', kind: 'heading', text: 'New section' }, { id: 'equation', kind: 'formula', text: 'x = y' }]) {
+    const blocked = { ...current, pages: [{ ...current.pages[0], blocks: [...current.pages[0].blocks, barrier] }, current.pages[1]] }
+    assert.equal(flow(blocked).pages[1].blocks[0].id, 'next')
+  }
+  const failed = { ...current, pages: [{ ...current.pages[0], layoutFailed: true }, current.pages[1]] }
+  assert.equal(flow(failed).pages[1].blocks[0].id, 'next')
 })
 
 const failed = results.filter((entry) => entry.ok === false)

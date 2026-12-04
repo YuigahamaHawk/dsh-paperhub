@@ -492,7 +492,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       await store.init()
       const src = plainObject(params)
       const result = await ai.inlineMath({ docId: String(src.docId ?? ''), blockId: String(src.blockId ?? ''),
-        source: src.source, images: src.images, force: src.force === true, ref: src.modelRef, signal })
+        source: src.source, images: src.images, force: src.force === true, focusGaps:src.focusGaps === true, ref: src.modelRef, signal })
       emit('done', { type: 'done', value: result })
     },
 

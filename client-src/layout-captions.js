@@ -1,5 +1,5 @@
 import { validBox } from '../shared/vision-contract.js'
-import { captionLabel as labelOf, isPanelLabel, startsWithMediaLabel as startsWithLabel } from '../shared/caption-label.js'
+import { captionLabel as labelOf, isBareMediaLabel, isPanelLabel, startsWithMediaLabel as startsWithLabel } from '../shared/caption-label.js'
 import { checkFigureGeometry } from './figure-geometry.js'
 
 const isMedia = region => ['figure', 'table'].includes(region.kind) && region.renderAs !== 'text'
@@ -53,6 +53,7 @@ function readCaptions(source, answer) {
     if (!members.length) return
     const text = members.map(block => String(block.text ?? '').trim()).join(' ').trim()
     if (!text || group?.captionKind !== 'table' && isPanelLabel(text)) return
+    if (members.length === 1 && members[0].sourceOrigin === 'pdf-caption-label' && isBareMediaLabel(text)) return
     const label = labelOf(text)
     // A declared caption can be unnumbered. Short in-plot labels, panel letters
     // and body references cannot establish an unnumbered caption.
@@ -66,7 +67,28 @@ function readCaptions(source, answer) {
       bbox: envelope(members.map(blockBox).filter(Boolean)),
     })
   }
-  for (const group of answer.textBlocks ?? []) if (group.kind === 'caption') add(group.ids, group, true)
+  // A printed label and its title can be supplied as a heading and a separate
+  // prose line. Only recover adjacent source lines visibly attached to one asset.
+  const textGroups = answer.textBlocks ?? []
+  for (let i = 0; i + 1 < textGroups.length; i++) {
+    const group = textGroups[i], next = textGroups[i + 1]
+    if (group.ids.length !== 1 || !['heading', 'paragraph', 'caption'].includes(group.kind) ||
+        !['paragraph', 'caption'].includes(next.kind) || next.ids.some(id => assigned.has(id))) continue
+    const text = groupText(group, blocks), kind = labelOf(text)?.kind
+    const description = groupText(next, blocks)
+    if (!kind || !isBareMediaLabel(text) || startsWithLabel(description) ||
+        !/\p{L}/u.test(description) || isPanelLabel(description)) continue
+    const head = groupBox(group, blocks), title = groupBox(next, blocks)
+    if (!head || !title || title[1] < head[3] - .004 || title[1] - head[3] > .012 ||
+        Math.abs(head[0] - title[0]) > .02 || title[3] - head[1] > .085) continue
+    const combined = envelope([head, title])
+    const assets = answer.regions.filter(r => isMedia(r) && r.kind === kind && validBox(r.bbox) &&
+      (Math.abs(combined[3] - r.bbox[1]) <= .025 || Math.abs(r.bbox[3] - combined[1]) <= .025) &&
+      intersection(r.bbox, title) <= .1 * area(title) &&
+      overlap(r.bbox[0], r.bbox[2], title[0], title[2]) >= .65 * (title[2] - title[0]))
+    if (assets.length === 1) add([...group.ids, ...next.ids], null, true)
+  }
+  for (const group of textGroups) if (group.kind === 'caption') add(group.ids, group, true)
   for (const block of source) {
     const label = labelOf(String(block.text ?? ''))
     const explicit = fixes.get(block.id) === 'caption' || block.kind === 'caption' && (label?.separated || claims.has(block.id))
@@ -96,47 +118,104 @@ function readCaptions(source, answer) {
   return captions
 }
 
-function nearCaption(caption, region, captions, allowWithoutBox) {
-  if (caption.kind && caption.kind !== region.kind) return false
-  const box = validBox(region.bbox), label = caption.bbox
-  if (!box || !label) return allowWithoutBox
-  const width = Math.min(box[2] - box[0], label[2] - label[0])
-  const gap = Math.max(box[1], label[1]) - Math.min(box[3], label[3])
-  if (gap > .085 || gap < -.022) return false
-  const sharedWidth = overlap(box[0], box[2], label[0], label[2])
-  // A short left-aligned caption can start well outside a centered plot.
-  const shortLeftAligned = caption.label && label[0] < box[0] && label[2] - label[0] < .30 &&
-    sharedWidth >= .025 && gap <= .04
-  if (sharedWidth < .45 * width && !shortLeftAligned) return false
-  const between = [Math.min(box[3], label[3]), Math.max(box[1], label[1])]
-  return !captions.some(other => {
-    const obstacle = other.bbox
-    return other !== caption && other.label && obstacle &&
-      overlap(box[0], box[2], obstacle[0], obstacle[2]) > .55 * Math.min(box[2] - box[0], obstacle[2] - obstacle[0]) &&
-      obstacle[1] >= between[0] - .003 && obstacle[3] <= between[1] + .003
-  })
-}
-
-function matchCaption(region, captions) {
-  const claimed = captions.find(caption => caption.ids.includes(region.captionId))
-  const nearby = captions.filter(caption => caption.label && nearCaption(caption, region, captions, false))
-  const expectedSide = nearby.filter(({ bbox }) => region.kind === 'figure'
-    ? bbox[1] >= region.bbox[3] - .012 : bbox[3] <= region.bbox[1] + .012)
-  // When a caption sits between two objects, test their normal caption sides
-  // before trusting a recognizer's parent or number. Reversed originals are
-  // still supported when no credible caption exists on the normal side.
-  const choices = expectedSide.length ? expectedSide : nearby
-  const exact = choices.filter(caption => region.number && caption.label.number.toUpperCase() === String(region.number).toUpperCase())
-  if (exact.length === 1) return exact[0]
-  if (claimed && (!expectedSide.length || expectedSide.includes(claimed)) && nearCaption(claimed, region, captions, true)) return claimed
-  if (choices.length === 1) return choices[0]
-  return null
+function matchCaptions(regions, captions, answer, source) {
+  const media = regions.filter(isMedia)
+  const proseIds = new Set([...(answer.textBlocks ?? []).filter(g => ['paragraph', 'heading', 'quote', 'list', 'footnote'].includes(g.kind)).flatMap(g => g.ids),
+    ...(answer.paragraphs ?? []).flat()])
+  const obstacles = [
+    ...source.filter(b => proseIds.has(b.id)).map(b => ({ id: b.id, box: blockBox(b) })).filter(b => b.box),
+    ...regions.filter(r => r.renderAs !== 'text' && validBox(r.bbox)).map(r => ({ region: r, box: r.bbox })),
+    ...captions.filter(c => c.bbox).map(c => ({ caption: c, box: c.bbox })),
+  ]
+  const compatible = (region, caption) => {
+    if (caption.kind && caption.kind !== region.kind) return null
+    const claimed = caption.ids.includes(region.captionId)
+    const exact = Boolean(region.number && caption.label?.number.toUpperCase() === String(region.number).toUpperCase())
+    const box = validBox(region.bbox), label = caption.bbox
+    if (!box || !label) return claimed ? { caption, claimed, exact } : null
+    if (!caption.label && !claimed) return null
+    const width = Math.min(box[2] - box[0], label[2] - label[0])
+    const height = Math.min(box[3] - box[1], label[3] - label[1])
+    const xGap = Math.max(box[0], label[0]) - Math.min(box[2], label[2])
+    const yGap = Math.max(box[1], label[1]) - Math.min(box[3], label[3])
+    const supported = caption.label && (claimed || exact)
+    const side = supported && xGap >= -.003 && xGap <= .14 && -yGap >= .6 * height
+    const shortLeft = caption.label && label[0] < box[0] && label[2] - label[0] < .30 && -xGap >= .025 && yGap <= .04
+    if (!side && (yGap < -.022 || yGap > (supported ? .20 : .085) || -xGap < .45 * width && !shortLeft)) return null
+    const corridor = side
+      ? [Math.min(box[2], label[2]), Math.max(box[1], label[1]), Math.max(box[0], label[0]), Math.min(box[3], label[3])]
+      : [Math.max(box[0], label[0]), Math.min(box[3], label[3]), Math.min(box[2], label[2]), Math.max(box[1], label[1])]
+    if (validBox(corridor) && obstacles.some(o => {
+      if (o.region === region || o.caption === caption || caption.ids.includes(o.id)) return false
+      if (!o.caption?.label && !side && yGap <= .085) return false
+      // A different asset, paragraph or numbered caption between this pair
+      // makes a distant or sideways association unsafe, even when the ID agrees.
+      return intersection(corridor, o.box) >= .2 * Math.min(area(corridor), area(o.box))
+    })) return null
+    const normal = !side && (region.kind === 'figure' ? label[1] >= box[3] - .012 : label[3] <= box[1] + .012)
+    return { caption, claimed, exact, normal }
+  }
+  const edges = new Map(media.map(r => [r, captions.map(c => compatible(r, c)).filter(Boolean)]))
+  const owners = new Map(), used = new Map()
+  const assign = (r, c) => {
+    owners.set(r, c)
+    if (!used.has(c)) used.set(c, [])
+    used.get(c).push(r)
+  }
+  const samePanelGroup = (a, b, c) => {
+    if (!isFigure(a) || !isFigure(b) || !c.bbox || !neighboringPanels(a.bbox, b.bbox)) return false
+    return a.bbox[3] <= c.bbox[1] + .012 && b.bbox[3] <= c.bbox[1] + .012 ||
+      a.bbox[1] >= c.bbox[3] - .012 && b.bbox[1] >= c.bbox[3] - .012
+  }
+  const free = (r, c) => !used.has(c) || used.get(c).some(peer => samePanelGroup(r, peer, c))
+  // Singleton edges anchor the page before a second object can claim their
+  // caption solely because it lies on the usual side. Keep shared panels for
+  // mergePanels(), which also checks intervening prose and other assets.
+  const singles = [...edges].filter(([, choices]) => choices.length === 1)
+  for (const [r, [edge]] of singles) {
+    // A caption separating two vertically stacked grids cannot describe rows
+    // on both sides. Leave a weak reversed proposal for panel reconstruction.
+    const anchoredElsewhere = !edge.claimed && !edge.exact && !edge.normal && singles.some(([peer, [other]]) =>
+      other.caption === edge.caption && (other.claimed || other.exact || other.normal) &&
+      !samePanelGroup(r, peer, edge.caption))
+    if (!anchoredElsewhere) assign(r, edge.caption)
+  }
+  let changed
+  do {
+    changed = false
+    const singles = []
+    for (const [r, choices] of edges) {
+      if (owners.has(r)) continue
+      const available = choices.filter(({ caption }) => free(r, caption))
+      if (available.length === 1) singles.push([r, available[0].caption])
+    }
+    for (const [r, c] of singles) { assign(r, c); changed = true }
+  } while (changed)
+  const preferredEdges = []
+  for (const [r, choices] of edges) {
+    if (owners.has(r)) continue
+    const available = choices.filter(({ caption }) => free(r, caption))
+    const exact = available.filter(e => e.exact)
+    if (exact.length > 1) continue
+    const claimed = available.filter(e => e.claimed)
+    const usual = available.filter(e => e.normal)
+    const preferred = exact.length ? exact : claimed.length ? claimed : usual
+    if (preferred.length === 1) preferredEdges.push([r, preferred[0].caption])
+  }
+  for (const [r, c] of preferredEdges) {
+    if (!preferredEdges.some(([other, preferred]) =>
+      other !== r && preferred === c && !samePanelGroup(r, other, c))) assign(r, c)
+  }
+  return owners
 }
 
 function mergePanels(panels, caption, captions, answer, source) {
   if (panels.length === 1) return panels[0]
   const boxes = panels.map(panel => validBox(panel.bbox))
   if (panels[0].kind !== 'figure' || boxes.some(box => !box)) return null
+  const connected = new Set([boxes[0]])
+  for (const box of connected) for (const peer of boxes) if (neighboringPanels(box, peer)) connected.add(peer)
+  if (connected.size !== boxes.length) return null
   const bbox = envelope(boxes)
   const owned = new Set(panels.flatMap(panel => panel.candidateIds ?? []))
   const captionIds = new Set(captions.flatMap(label => label.ids))
@@ -184,7 +263,7 @@ function ownedPlotLabels(answer, panels, caption, labels, byId) {
 
 function prepareFigurePanels(answer, captions, source) {
   const figures = answer.regions.filter(isFigure)
-  const owners = new Map(figures.map(region => [region, matchCaption(region, captions)]))
+  const owners = new Map(figures.map(region => [region, captions.find(c => c.ids.includes(region.captionId))]))
   const proposals = new Map()
   for (const caption of new Set([...owners.values()].filter(value => value?.label && value.bbox))) {
     const seeds = figures.filter(region => owners.get(region) === caption)
@@ -231,7 +310,7 @@ function prepareFigurePanels(answer, captions, source) {
 }
 
 /** Apply the same source-backed figure/table contract after either recognizer. */
-export function constrainMediaCaptions(page, answer, ink) {
+export function constrainMediaCaptions(page, answer, ink, linkedTables = new Map()) {
   if (answer.error) return answer
   const source = answer.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks ?? []
   const referenceIds = new Set(source.filter(block => isNumberedReference(String(block.text ?? ''))).map(block => block.id))
@@ -242,33 +321,46 @@ export function constrainMediaCaptions(page, answer, ink) {
       ? { ...group, kind: 'paragraph', captionKind: undefined } : group),
     captionFixes: (answer.captionFixes ?? []).map(fix => referenceIds.has(fix.id) ? { ...fix, kind: 'paragraph' } : fix),
   }
-  let captions = readCaptions(source, answer)
+  const captions = readCaptions(source, answer)
+  const proposed = matchCaptions(answer.regions, captions, answer, source)
   // Discard unsupported associations while keeping the visual proposals.
   const prepared = { ...answer, regions: answer.regions.map(region => {
     if (!isMedia(region)) return region
-    const caption = matchCaption(region, captions)
+    const caption = proposed.get(region)
     return { ...region, captionId: caption?.ids[0] ?? null }
   }) }
   const checked = checkFigureGeometry(page, ink ? prepareFigurePanels(prepared, captions, source) : prepared, ink)
-  captions = readCaptions(source, checked)
-  const matches = new Map()
+  return pairCheckedMedia(page, checked, linkedTables)
+}
+
+// Page pixels have already served their purpose. If a continuation needs an
+// adjacent page we can repeat this step from source IDs and verified boxes.
+export function pairCheckedMedia(page, checked, linkedTables) {
+  const source = checked.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks ?? []
+  const captions = readCaptions(source, checked)
+  const verified = matchCaptions(checked.regions, captions, checked, source)
+  const matches = new Map(), paired = new Map()
   for (const region of checked.regions.filter(isMedia)) {
-    const caption = matchCaption(region, captions)
-    if (!caption) return { ...checked, error: `Cannot verify a unique caption for ${region.kind}${region.number ? ' ' + region.number : ''}`, original: true }
+    const caption = verified.get(region)
+    const linked = !caption && region.kind === 'table' && linkedTables.get(JSON.stringify(region.bbox))
+    if (linked?.captionId) {
+      paired.set(region, { ...region, captionId: linked.captionId, number: linked.number })
+      continue
+    }
+    if (!caption) return { ...checked, error: `Cannot verify a unique caption for ${region.kind}${region.number ? ' ' + region.number : ''}`, original: true, unpairedMedia: region.kind }
     if (!matches.has(caption)) matches.set(caption, [])
     matches.get(caption).push(region)
   }
   const missing = captions.find(caption => caption.explicit && ['figure', 'table'].includes(caption.kind) && !matches.has(caption))
   if (missing) return { ...checked, error: `Cannot verify the ${missing.kind} for its caption${missing.label ? ' ' + missing.label.number : ''}`, original: true }
 
-  const paired = new Map()
   for (const [caption, panels] of matches) {
     const region = mergePanels(panels, caption, captions, checked, source)
     if (!region) return { ...checked, error: 'Several visual regions compete for one caption', original: true }
     paired.set(panels[0], { ...region, captionId: caption.ids[0], number: caption.label?.number ?? region.number })
     for (const panel of panels.slice(1)) paired.set(panel, null)
   }
-  if (!matches.size) return { ...checked, mediaContract: true }
+  if (!paired.size) return { ...checked, mediaContract: true }
 
   // Keep each caption at its text-group position. Transfer its source IDs from
   // the previous owner, so the same text cannot also occur in prose or a crop.

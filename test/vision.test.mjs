@@ -214,6 +214,20 @@ await test('empty classifications use a single ownership repair and preserve val
   })
 })
 
+await test('completed replies repair a line also assigned to page furniture in either order', async () => {
+  const furniture = { kind: 'artifact', ids: [1] }
+  for (const textBlocks of [[furniture, ...validWire.textBlocks], [...validWire.textBlocks, furniture]]) {
+    const duplicate = { text: JSON.stringify({ ...validWire, textBlocks }) }
+    await withVisionStream([duplicate, { text: JSON.stringify(validWire) }], async ({ run, calls }) => {
+      const answer = (await run()).pages[0]
+      assert.equal(answer.request.attempts, 2)
+      assert.deepEqual(answer.textBlocks, [{ kind: 'paragraph', ids: ['original-1'], level: 2 }])
+      assert.match(calls[1].messages.at(-1).content[0].text, /multiple text groups/)
+      assert.equal((await run()).cachedPages, 1)
+    })
+  }
+})
+
 const failed = results.filter((result) => !result.ok)
 if (failed.length > 0) {
   console.error(`${failed.length}/${results.length} vision tests failed`)

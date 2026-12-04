@@ -5,7 +5,7 @@
 import React from 'react'
 import {MediaPanel, MediaPreview} from './media-browser.jsx'
 import {createMediaImages} from './media-images.js'
-import {buildMediaIndex} from '../shared/media-index.js'
+import {buildMediaIndex, tableReadingOrder} from '../shared/media-index.js'
 import {findInBlocks} from '../shared/document-search.js'
 import { useApp, useReader, readerStyleVars, useInterfaceDark, ReaderContext } from './store.jsx'
 import { EpubContent } from './content-epub.jsx'
@@ -154,7 +154,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const blocks = React.useMemo(() => {
     if (content === null || content === undefined) return []
     if (content.kind === 'epub' && Array.isArray(content.blocks)) return content.blocks
-    if (Array.isArray(content.pages)) return content.pages.flatMap((page) => (Array.isArray(page.blocks) ? page.blocks : []))
+    if (Array.isArray(content.pages)) return tableReadingOrder(content.pages).flatMap((page) => (Array.isArray(page.blocks) ? page.blocks : []))
     return []
   }, [content])
 
@@ -1141,7 +1141,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     if (!result) return
     if (result.error) actions.toast(result.error, 'error')
     else if (!result.total) actions.toast(t('inline.batchEmpty', 'No additional paragraphs with suspected formulas.'), 'info')
-    else actions.toast(t('inline.batchDone', 'Inline typesetting finished. Completed {done}, failed {failed}.', { done: result.processed - result.failed, failed: result.failed }), result.failed ? 'error' : 'success')
+    else actions.toast(t('inline.batchSummary', 'Completed {done}, need review {partial}, failed {failed}.', { done:result.processed-result.partial-result.failed, partial:result.partial, failed:result.failed }), result.failed ? 'error' : result.partial ? 'info' : 'success')
   }
 
   const localParserLabel = t('parser.recovery.' + state.layoutProgress?.recoveryProfile, t('parser.running','Local structure parsing'))

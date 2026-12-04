@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkFigureGeometry } from '../client-src/figure-geometry.js'
+import { constrainMediaCaptions } from '../client-src/layout-captions.js'
+import { includeNativeCaptionLabels, parserHasBareCaptionLabel } from '../client-src/pdf-caption-labels.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
 
 const size = 1000
@@ -15,6 +17,93 @@ function source(id, text, [left, top, right, bottom]) {
   return { id, kind:'paragraph', text, page:1, rect:{ x:left, y:top, w:right-left, h:bottom-top } }
 }
 const figure = (id, bbox, captionId = null) => ({ id, kind:'figure', bbox, captionId, renderAs:'image', candidateIds:[] })
+
+function verifyCaptions(blocks, regions, ink, links) {
+  const textBlocks = blocks.map(b => ({ kind: b.kind, ids: [b.id] }))
+  return constrainMediaCaptions({ n: 1, sourceBlocks: blocks }, { n: 1, regions, textBlocks }, ink, links)
+}
+const caption = (id, text, box) => ({ ...source(id, text, box), kind: 'caption' })
+
+test('both subtitles below stacked tables keep their own table, in either detector order', () => {
+  const blocks = [
+    caption('first', 'Table 1. First measurement.', [.09,.29,.88,.38]),
+    caption('second', 'Table 2. Second measurement.', [.09,.54,.88,.61]),
+  ]
+  const tables = [
+    {kind:'table', bbox:[.14,.085,.83,.28], captionId:'first', number:'1'},
+    {kind:'table', bbox:[.14,.40,.85,.525], captionId:'second', number:'2'},
+  ]
+  for (const regions of [tables, [...tables].reverse()]) {
+    const result = verifyCaptions(blocks, regions)
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.regions.map(r => r.captionId), regions.map(r => r.captionId))
+  }
+})
+
+test('side captions preserve the full raster, and extended links cannot cross prose', () => {
+  const box = [.39,.06,.92,.26], cap = caption('side', 'Fig. 2. Test images.', [.08,.10,.28,.18])
+  const region = {...figure('plot', box, cap.id), number:'2'}
+  const image = raster([[400,64,890,252]])
+  const verified = verifyCaptions([cap], [region], image)
+  assert.equal(verified.error, undefined)
+  assert.deepEqual(verified.regions[0].bbox, box)
+  const between = source('prose', 'Evidence from another column.', [.29,.125,.37,.15])
+  assert.equal(verifyCaptions([cap,between], [region], image).original, true)
+  const below = caption('far', 'Fig. 2. Test images.', [.38,.41,.92,.45])
+  const claimed = {...region,captionId:'far'}
+  assert.equal(verifyCaptions([below], [claimed]).error, undefined)
+  assert.equal(verifyCaptions([below,source('prose','An intervening body paragraph.',[.4,.33,.88,.36])], [claimed]).original, true)
+})
+
+test('two neighboring same-number captions that fit both tables stay unresolved', () => {
+  const caps = [
+    caption('a','Table 1. First sample.',[.12,.26,.61,.28]),
+    caption('b','Table 1. Second sample.',[.38,.26,.87,.28]),
+  ]
+  const regions = [
+    {kind:'table', bbox:[.12,.30,.61,.56], captionId:'a', number:'1'},
+    {kind:'table', bbox:[.38,.30,.87,.56], captionId:'b', number:'1'},
+  ]
+  assert.equal(verifyCaptions(caps, regions).unpairedMedia, 'table')
+})
+
+test('disconnected objects cannot absorb the whitespace between them as one shared figure', () => {
+  const cap = caption('c','Fig. 1. Global output.',[.08,.44,.9,.47])
+  const unmapped = verifyCaptions([cap], [
+    figure('a',[.08,.17,.30,.42],'c'), figure('b',[.65,.17,.88,.42],'c'),
+  ])
+  assert.equal(unmapped.original, true)
+})
+
+test('a standalone printed label and aligned title form a table caption but do not consume header cells', () => {
+  const h = {...source('heading','Table A1',[.08,.251,.15,.262]),kind:'heading'}
+  const title = source('title','Summary of weekly station traffic.',[.08,.265,.45,.276])
+  const table = {kind:'table',bbox:[.08,.283,.92,.46]}
+  const parsed = verifyCaptions([h,title], [table])
+  assert.equal(parsed.error, undefined)
+  assert.deepEqual(parsed.textBlocks, [{ids:['heading','title'],kind:'caption'}])
+  assert.equal(parsed.regions[0].number, 'A1')
+  const headerInside = source('cell','Station name',[.08,.287,.24,.299])
+  assert.equal(verifyCaptions([h,headerInside], [table]).original, true)
+})
+
+test('missing born-digital caption labels get stable additional IDs only once and require a real nearby title', () => {
+  const title = source('existing-title', 'Summary of methods used.', [.1,.24,.43,.26])
+  const labelBox = { x:.1, y:.216, w:.06, h:.020 }
+  const lines = [{text:'Table 2',sourceRects:[labelBox]}, {text:'2',sourceRects:[labelBox]},
+    {text:'Table 2 shows that methods differ.',sourceRects:[labelBox]}]
+  const old = [title], recovered = includeNativeCaptionLabels(3, old, lines)
+  assert.equal(old.length, 1)
+  assert.deepEqual(recovered.map(b => b.text), ['Table 2',title.text])
+  assert.equal(recovered[1], title)
+  assert.equal(includeNativeCaptionLabels(3, recovered, lines), recovered)
+  assert.equal(parserHasBareCaptionLabel({blocks:[{type:'text',content:[{type:'text',content:'Table 2'}]}]}), true)
+  assert.equal(parserHasBareCaptionLabel({blocks:[{type:'table',content:[{type:'table_body',content:'Table 2'}]}]}), false)
+  const table = {kind:'table',bbox:[.1,.267,.9,.54],captionId:recovered[0].id}
+  assert.equal(verifyCaptions(recovered,[table]).error, undefined)
+  const decorative = [{ ...recovered[0], kind:'caption' }]
+  assert.equal(verifyCaptions(decorative,[table]).original,true)
+})
 
 test('one caption reunites vector fragments across both columns while a neighboring single-column figure stays separate', () => {
   const blocks = [

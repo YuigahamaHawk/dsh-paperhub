@@ -5,6 +5,9 @@ import { captionLabel, isPanelLabel } from './caption-label.js'
 export const MINERU_LAYOUT_VERSION = 3
 const imageTypes = new Set(['image','chart','table','equation','algorithm','code'])
 const captionTypes = new Set(['image_caption','chart_caption','table_caption','equation_caption','algorithm_caption','code_caption','caption'])
+// Only body text may name the predecessor of another body paragraph. Titles,
+// lists, display equations and unknown roles terminate that reading flow.
+const bodyFloats = new Set(['image','chart','table','code','algorithm','page_footnote'])
 const textOf = value => typeof value==='string'?value:Array.isArray(value)?value.map(item=>textOf(item?.content)).join(''):''
 const rectOf = block => block.sourceRect??block.rect
 const rect = box => Array.isArray(box)&&box.length===4&&box.every(Number.isFinite)&&box[0]>=0&&box[1]>=0&&box[2]<=1&&box[3]<=1&&box[2]>box[0]&&box[3]>box[1]?{x:box[0],y:box[1],w:box[2]-box[0],h:box[3]-box[1]}:null
@@ -43,7 +46,12 @@ function semanticItems(page) {
   for(const block of page.blocks??[]) {
     const children=Array.isArray(block.content)?block.content:[]
     const algorithm=block.type==='code'&&(block.sub_type==='algorithm'||children.some(item=>item.type==='algorithm_body'))
-    const kind=algorithm?'algorithm':imageTypes.has(block.type)?block.type:block.type==='paragraph_title'||block.type==='title'?'heading':/header|footer|page_number/.test(block.type)?'artifact':'paragraph'
+    let kind = 'paragraph'
+    if (algorithm) kind = 'algorithm'
+    else if (imageTypes.has(block.type)) kind = block.type
+    else if (['doc_title','paragraph_title','title'].includes(block.type)) kind = 'heading'
+    else if (/header|footer|page_number/.test(block.type)) kind = 'artifact'
+    else if (block.type === 'page_footnote') kind = 'footnote'
     const captionKind=['image','chart'].includes(kind)?'figure':kind
     result.push(...captionItems(children,captionKind,block))
     const body=children.find(item=>item.type===kind+'_body'||item.type===block.type+'_body')
@@ -95,7 +103,23 @@ export function mineruPageLayout(sourcePage, parsedPage) {
     source = [...source, ...supplements]
   }
   const regions=[],textBlocks=[];let previous=null
+  let bodyTailSourceId = null, canContinuePreviousPage = true
   for(const item of items) {
+    let continuation
+    if (item.type === 'text') {
+      const to = item.ids[0]
+      if (to && item.continues_prev === true) {
+        // On a single-page retry the preceding page may not be in this SDK
+        // response. Resolve its saved tail to an immutable ID after both exist.
+        if (bodyTailSourceId) continuation = { to, from: bodyTailSourceId }
+        else if (canContinuePreviousPage && sourcePage.n > 1) continuation = { to, fromPage: sourcePage.n - 1 }
+      }
+      bodyTailSourceId = to ?? null
+      canContinuePreviousPage = false
+    } else if (item.kind !== 'caption' && item.kind !== 'artifact' && !bodyFloats.has(item.type)) {
+      bodyTailSourceId = null
+      canContinuePreviousPage = false
+    }
     if(!item.ids.length&&!imageTypes.has(item.kind))continue
     if(imageTypes.has(item.kind)) {
       const kind=item.kind==='equation'?'formula':['table','algorithm','code'].includes(item.kind)?item.kind:'figure'
@@ -105,8 +129,10 @@ export function mineruPageLayout(sourcePage, parsedPage) {
       const number=kind==='formula'?/\\tag\s*\{([^}]+)\}/.exec(textOf(item.content))?.[1]:kind==='algorithm'?/^\s*(?:algorithm|算法)\s*([\dIVXL]+)\b/i.exec(captionText||textOf(item.content))?.[1]:/^(?:fig(?:ure)?\.?|table|图|表)\s*([\dA-Z]+)\b/i.exec(captionText)?.[1]
       const printed=kind==='formula'&&number?(sourcePage.equationNumbers??[]).filter(v=>String(v.number)===number&&near(v.rect,item.rect)).sort((a,b)=>b.rect.x-a.rect.x)[0]?.rect:null
       regions.push({id:`mineru-${item.index}`,kind,bbox:item.bbox,candidateIds:item.ids,captionId,number:number??null,numberBbox:printed?[printed.x,printed.y,printed.x+printed.w,printed.y+printed.h]:null,afterBlockId:captionId??previous,confidence:1,renderAs:'image',latex:kind==='formula'?textOf(item.content):undefined})
+      if (kind === 'table' && item.continues_prev === true) regions.at(-1).continuesPreviousTable = true
     } else {
-      textBlocks.push({ids:item.ids,kind:item.kind,captionKind:item.captionKind,level:item.kind==='heading'?2:undefined,parserSpans:item.kind==='paragraph'?item.content:undefined})
+      textBlocks.push({ids:item.ids,kind:item.kind,captionKind:item.captionKind,level:item.kind==='heading'?2:undefined,parserSpans:item.kind==='paragraph'?item.content:undefined,
+        ...(continuation && { continuation }), ...(item.kind === 'paragraph' && item.type !== 'text' && { separateBody: true })})
       previous=item.ids[0]??previous
     }
   }
@@ -123,7 +149,7 @@ export function mineruPageLayout(sourcePage, parsedPage) {
   const owned=[...regions.flatMap(r=>r.candidateIds),...textBlocks.flatMap(g=>g.ids)]
   if(owned.length!==source.length||new Set(owned).size!==source.length)throw new Error('MinerU source ownership is incomplete or ambiguous')
   const ocr = fullScan || supplements.length > 0
-  return {n:sourcePage.n,regions,textBlocks,paragraphs:[],captionFixes:[],source:'mineru',sourceBlocks:ocr || previousMixed ? source : undefined,ocr,anchoredCharacters:totalChars-missingChars,sourceCharacters:totalChars}
+  return {n:sourcePage.n,regions,textBlocks,bodyTailSourceId,paragraphs:[],captionFixes:[],source:'mineru',sourceBlocks:ocr || previousMixed ? source : undefined,ocr,anchoredCharacters:totalChars-missingChars,sourceCharacters:totalChars}
 }
 
 export function mineruLayout(content,middle,{cached=false,tier='standard'}={}) {

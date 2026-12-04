@@ -3,6 +3,7 @@
 
 import { loadPdfjs, renderPdfPage } from './pdf-engine.js'
 import { pageInk } from './figure-geometry.js'
+import { readNativeCaptionLabels } from './pdf-caption-labels.js'
 
 function pdfAssets(api) {
   return {
@@ -43,17 +44,21 @@ export function candidatesForPage(page) {
 export async function renderVisionPages({ api, docId, content, limit = Infinity, pageNumbers, signal, onPage, onPageError, captureInk = false, onProgress = () => undefined }) {
   const numbers = pageNumbers ?? visionPageNumbers(content, limit)
   const pages = []
-  await forRenderedPages({ api, docId, numbers, signal }, async (n, canvas, pdf, index, started) => {
+  await forRenderedPages({ api, docId, numbers, signal }, async (n, canvas, pdf, index, started, pdfPage) => {
+    const source = pdfjsPage(content, n)
+    const previous = source.sourceBlocks ?? source.visionSourceBlocks ?? source.blocks
+    const blocks = await readNativeCaptionLabels(source, pdfPage).catch(() => previous)
+    const recovered = blocks === previous ? undefined : blocks
     const payload = {
       n,
       imageBase64: canvas.toDataURL('image/jpeg', 0.88).replace(/^data:image\/jpeg;base64,/, ''),
       width: canvas.width,
       height: canvas.height,
       pageCount: Number(content?.pageCount) || pdf.numPages,
-      candidates: candidatesForPage(pdfjsPage(content, n)),
+      candidates: candidatesForPage(recovered ? { sourceBlocks: recovered } : source),
     }
     const ink=captureInk ? pageInk(canvas) : undefined
-    if (onPage) await onPage(payload, ink, Math.round(performance.now()-started))
+    if (onPage) await onPage(payload, ink, Math.round(performance.now()-started), recovered)
     else pages.push(payload)
     onProgress({ done: index + 1, total: numbers.length, page: n })
   }, onPageError)
@@ -64,8 +69,7 @@ export async function renderLayoutInkPages({ api, docId, pageNumbers, signal, on
   await forRenderedPages({ api, docId, numbers: pageNumbers, signal }, (n, canvas) => onPage(n, pageInk(canvas)))
 }
 
-async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageError) {
-  if (!numbers.length) return
+async function withOriginalPdf({ api, docId, signal }, visit) {
   const response = await fetch(api.fileUrl(docId, 'original'), { signal })
   if (!response.ok) throw new Error(`Could not load original PDF (HTTP ${response.status})`)
   const buffer = await response.arrayBuffer()
@@ -73,6 +77,37 @@ async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageEr
   const pdfjs = await loadPdfjs(assets)
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), cMapUrl: assets.cMapUrl, cMapPacked: true, standardFontDataUrl: assets.standardFontDataUrl }).promise
   try {
+    return await visit(pdf)
+  } finally {
+    await pdf.destroy()
+  }
+}
+
+// Existing documents may lack standalone labels in their immutable source.
+// Read just the claimed pages' native text layer. No vision render or OCR.
+export async function recoverPrintedLabels({ api, docId, pages, signal }) {
+  const restored = new Map()
+  if (!pages.length) return restored
+  await withOriginalPdf({ api, docId, signal }, async pdf => {
+    for (const page of pages) {
+      if (signal?.aborted) throw new Error('Layout cancelled')
+      let pdfPage
+      try {
+        pdfPage = await pdf.getPage(page.n)
+        const blocks = await readNativeCaptionLabels(page, pdfPage)
+        if (blocks !== (page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks)) restored.set(page.n, blocks)
+      } catch (error) {
+        if (signal?.aborted) throw error
+        // Other pages can still recover. This page retains its original sources.
+      } finally { pdfPage?.cleanup() }
+    }
+  })
+  return restored
+}
+
+async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageError) {
+  if (!numbers.length) return
+  await withOriginalPdf({ api, docId, signal }, async pdf => {
     for (const [index, n] of numbers.entries()) {
       if (signal?.aborted) throw new Error('Layout cancelled')
       let page, rendered
@@ -81,7 +116,7 @@ async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageEr
         page = await pdf.getPage(n)
         const base = page.getViewport({ scale: 1 })
         rendered = await renderPdfPage(pdf, n, { scale: Math.min(2, 1500 / base.height), dpr: 1, signal })
-        await visit(n, rendered.canvas, pdf, index, started)
+        await visit(n, rendered.canvas, pdf, index, started, page)
       } catch (error) {
         if (!onPageError || signal?.aborted) throw error
         onPageError(n, error)
@@ -90,9 +125,7 @@ async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageEr
         if (rendered) rendered.canvas.width = rendered.canvas.height = 1
       }
     }
-  } finally {
-    await pdf.destroy()
-  }
+  })
 }
 
 function pdfjsPage(content, n) {

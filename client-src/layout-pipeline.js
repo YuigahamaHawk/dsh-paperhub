@@ -1,9 +1,11 @@
 import { applyVisionLayout, VISION_LAYOUT_VERSION } from './vision-layout.js'
-import { renderVisionPages, renderLayoutInkPages } from './vision-render.js'
+import { renderVisionPages, renderLayoutInkPages, recoverPrintedLabels } from './vision-render.js'
+import { parserHasBareCaptionLabel } from './pdf-caption-labels.js'
 import { applyLayoutPlan, paragraphBoundaries, restoreParagraphFlow, PARAGRAPH_BOUNDARY_PLAN_VERSION } from './layout-plan.js'
 import {mineruLayout,MINERU_LAYOUT_VERSION} from '../shared/mineru-layout.js'
 import { PARAGRAPH_BOUNDARY_BATCH_SIZE, isParagraphBoundaryDecision } from '../shared/paragraph-boundaries.js'
 import { constrainMediaCaptions } from './layout-captions.js'
+import { brokenTableLinks, recoverContinuedTables } from './continued-tables.js'
 import { CONTENT_REVISION } from './content-revision.js'
 import { hasScanBodyInk } from './scan-page.js'
 
@@ -18,7 +20,7 @@ export function keepFailedPagesOriginal(content,errors){
   return {...content,pages:content.pages.map(page=>{
     const error=failed.get(Number(page.n))
     const previousReadable = page.blocks?.length || page.flowBaseBlocks?.length
-    if(!error||previousReadable&&page.vision?.version===VISION_LAYOUT_VERSION&&(!error.original||page.vision.mediaContract))return page
+    if(!error||!error.brokenTableLink&&previousReadable&&page.vision?.version===VISION_LAYOUT_VERSION&&(!error.original||page.vision.mediaContract))return page
     const sourceBlocks=page.sourceBlocks??page.visionSourceBlocks??page.blocks??[]
     return {...page,sourceBlocks,flowBaseBlocks:undefined,vision:undefined,layoutFailed:true,layoutError:error.message,blocks:[{
       id:`p${page.n}unparsed`,kind:'pageFigure',page:page.n,layoutFailed:true,text:sourceBlocks.map(block=>block.text??'').join(' '),
@@ -123,22 +125,39 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
       check()
       const base = restoreParagraphFlow(current)
       const selected = pageNumbers ? { ...base, pages: allPages.filter(page => pageNumbers.includes(page.n)) } : base
-      const layout=mineruLayout(selected,parsed.middle,{cached:parsed.cached,tier:parsed.tier})
+      const rawPages = new Map(parsed.middle?.pages?.map(page => [Number(page.page_idx) + 1, page]))
+      const oldLabels = selected.pages.filter(p => !p.nativeCaptionLabelsChecked && parserHasBareCaptionLabel(rawPages.get(p.n)))
+      const restoredLabels = await recoverPrintedLabels({ api, docId: doc.id, pages: oldLabels, signal }).catch(() => {
+        check()
+        return new Map()
+      })
+      const withSources = restoredLabels.size ? { ...selected, pages: selected.pages.map(p =>
+        restoredLabels.has(p.n) ? { ...p, sourceBlocks: restoredLabels.get(p.n) } : p) } : selected
+      const layout=mineruLayout(withSources,parsed.middle,{cached:parsed.cached,tier:parsed.tier})
+      for (const page of layout.pages) if (restoredLabels.has(page.n)) page.sourceBlocks ??= restoredLabels.get(page.n)
       const targets = new Map(layout.pages.filter(page => !page.error && page.regions.some(region => region.kind === 'figure')).map(page => [page.n, page]))
       const checked = new Map()
+      const checkMedia = (answer, ink) => {
+        const source = sources.get(Number(answer.n))
+        const result = constrainMediaCaptions(source, answer, ink)
+        checked.set(answer.n, { checked: result, source })
+      }
       if (targets.size) {
         try {
           await renderInkPages({ api, docId: doc.id, pageNumbers: [...targets.keys()], signal, onPage: (n, ink) => {
-            checked.set(n, constrainMediaCaptions(sources.get(n), targets.get(n), ink))
+            checkMedia(targets.get(n), ink)
           } })
         } catch {
           check()
           // Rendering can fail on a locally parsed PDF. Keep its parser boxes.
         }
       }
-      layout.pages = layout.pages.map(page => checked.get(page.n) ?? constrainMediaCaptions(sources.get(Number(page.n)), page))
+      for (const page of layout.pages) if (!checked.has(page.n)) checkMedia(page)
+      for (const page of recoverContinuedTables(allPages, checked, failedNumbers)) checked.set(page.n, { checked: page })
+      layout.pages = layout.pages.map(page => checked.get(page.n).checked)
       const failed=layout.pages.filter(page=>page.error).map(page=>({page:page.n,message:page.error,original:page.original}))
       const applied=applyVisionLayout(base,layout)
+      failed.push(...brokenTableLinks(applied.content.pages, failed))
       const failedPages = new Set(failed.map(page => page.page))
       const completed = applied.content.pages.filter(page => page.vision?.version === VISION_LAYOUT_VERSION && !failedPages.has(page.n))
       const complete = completed.length === allPages.length
@@ -158,6 +177,7 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
   current = { ...current, pages: allPages }
   const indexes = { pageSummaries: new WeakMap(), bookmarkTargets: new WeakMap() }
   const active = new Set(), unavailable = new Set(pending), pageFailures = new Map()
+  const tableChecks = new Map()
   const pageIndexes = new Map(allPages.map((page, index) => [Number(page.n), index]))
   const reportVision = page => onProgress({ stage: 'vision', done, total: allPages.length, cachedPages, errors: pageFailures.size, page })
   const failPage = (page, error, stage, original) => {
@@ -216,7 +236,7 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
       failPage(n, error, 'render')
       done++
       reportVision(n)
-    }, onPage: async (page, ink, renderMs) => {
+    }, onPage: async (page, ink, renderMs, recoveredSources) => {
       const readyAt=performance.now()
       while (active.size >= VISION_PAGE_CONCURRENCY) await Promise.race(active)
       check()
@@ -230,11 +250,15 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
           receivedAt=performance.now()
           const answer = result?.pages?.find(value => Number(value.n) === n)
           if (!answer || answer.error || !Array.isArray(answer.regions)) throw new Error(answer?.error ?? 'No visual result returned')
+          if (recoveredSources) answer.sourceBlocks = recoveredSources
           model = result.model ?? model
           cachedPages += answer.cached ? 1 : 0
           stage='validation'
           const checked = constrainMediaCaptions(sources.get(n), answer, ink)
           if (checked.error) {
+            if (checked.unpairedMedia === 'table') {
+              tableChecks.set(n, { checked, source: sources.get(n), model: result.model })
+            }
             failPage(n, checked.error, stage, checked.original)
             return
           }
@@ -271,12 +295,39 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
     renderError = error
   }
   await Promise.allSettled(active)
+  check()
+  // At this point even out-of-order model replies have a stable adjacent page.
+  // Recover the deferred crops with existing evidence and the ordinary page checks.
+  for (const checked of recoverContinuedTables(current.pages, tableChecks, unavailable)) {
+    const n = checked.n
+    let appliedRegions
+    try {
+      await publish(latest => {
+        const applied = applyVisionLayout(latest, { pages: [checked], model: tableChecks.get(n).model }, indexes)
+        appliedRegions = applied.regions
+        return { ...applied.content, aiRefined: true, parser: undefined, visionLayoutStatus: 'partial', visionLayoutModel: model,
+          visionLayoutErrors: (latest.visionLayoutErrors ?? []).filter(error => Number(error.page) !== n) }
+      }, pageIndexes.get(n))
+    } catch (error) {
+      check()
+      failPage(n, error, 'save')
+      continue
+    }
+    unavailable.delete(n)
+    pageFailures.delete(n)
+    regions += appliedRegions
+    queueReviews(paragraphBoundaries(current.pages, unavailable, pageIndexes.get(n)))
+  }
   visionDone = true
   if (reviewTask && !signal?.aborted) reportReview()
   while (reviewTask) await reviewTask
   check()
   for (const n of unavailable) {
     if (!pageFailures.has(n)) failPage(n, renderError ?? 'No rendered page returned', 'render')
+  }
+  for (const error of brokenTableLinks(current.pages, [...pageFailures.values()])) {
+    unavailable.add(error.page)
+    pageFailures.set(error.page, error)
   }
   const complete = errors.length === 0 && unavailable.size === 0
   errors.unshift(...[...pageFailures.values()].sort((a, b) => a.page - b.page))

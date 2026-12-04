@@ -184,7 +184,8 @@ export function checkFigureGeometry(sourcePage, answer, ink) {
     const seed = anchor.bbox, [capLeft, capTop, capRight] = caption.bbox
     // Captions below the figure only. A neighboring labeled caption starts
     // its own figure, even if the two captions sit on the same baseline.
-    if (capTop <= seed[1] || capTop > seed[3] + .12) continue
+    if (capTop <= seed[1] || capTop > seed[3] + .12 ||
+        overlap(seed[0], seed[2], capLeft, capRight) <= .003) continue
     const continuation = capRight < .52 && capRight - capLeft > .24 ? captions.find(value => {
       const [x0, y0, x1] = value.bbox
       return x0 >= .50 && x0 >= capRight - .005 && x1 - x0 > .20 &&

@@ -1,5 +1,6 @@
 import React from 'react'
 import {useReader} from './store.jsx'
+import {mediaCatalog} from '../shared/media-index.js'
 import {Button, IconButton, EmptyState, LoadingBlock} from './ui.jsx'
 import {IconGrid, IconClose, IconPlus, IconBook, IconChat} from './icons.jsx'
 
@@ -25,10 +26,10 @@ export function MediaPanel() {
     setFilter(value)
     if (reader.session) reader.session.ui.mediaFilter = value
   }
+  const catalog = React.useMemo(() => mediaCatalog(media), [media])
   if (!images) return h(LoadingBlock, {label:t('reader.loading', 'Opening document…')})
   const query = filter.trim().toLocaleLowerCase()
-  const catalog = media.filter(entry=>entry.kind==='figure'||entry.kind==='table')
-  const visible = catalog.filter(entry => `${labelFor(entry,t)} ${entry.caption} ${entry.page ?? ''}`.toLocaleLowerCase().includes(query))
+  const visible = catalog.filter(entry => `${labelFor(entry,t)} ${entry.caption} ${entry.parts?.map(p => p.page).join(' ') ?? entry.page ?? ''}`.toLocaleLowerCase().includes(query))
   return h('div', {className:'dr-media-index'},
     h('input', {className:'dr-media-filter', value:filter, onChange:event=>changeFilter(event.target.value), placeholder:t('media.find','Find a figure or table…'), 'aria-label':t('media.find','Find a figure or table…')}),
     catalog.length === 0 ? h(EmptyState,{icon:h(IconGrid,{size:22}),title:t('media.empty','No figures indexed'),body:t('media.emptyHint','Extracted figures, tables and EPUB images appear here.')}) : null,
@@ -36,13 +37,15 @@ export function MediaPanel() {
     catalog.length > 0 && visible.length === 0 ? h('p',null,t('reader.search.noResults','No matches')) : null)
 }
 
-function MediaCard({entry,reader,images}){
+function MediaCard({entry:group,reader,images}){
+  const [partId,setPartId]=React.useState(null)
+  const entry=group.parts?.find(part=>part.id===partId) ?? group
   const host=React.useRef(null),[src,setSrc]=React.useState(''),[failed,setFailed]=React.useState(false),[visible,setVisible]=React.useState(false)
   const {t}=reader
   const selected = reader.askSource?.kind === 'media' && reader.askSource.id === entry.id
   const source = {
     kind: 'media', id: entry.id, title: labelFor(entry, t), page: entry.page, mediaKind: entry.kind,
-    text: [...new Set([entry.caption, entry.block.text].filter(Boolean))].join('\n\n'),
+    text: [...new Set([entry.caption, ...(group.parts ?? [entry]).map(part => part.block.text)].filter(Boolean))].join('\n\n'),
   }
   const select = () => {
     reader.selectAskSource(source)
@@ -51,6 +54,8 @@ function MediaCard({entry,reader,images}){
   React.useEffect(()=>{if(!host.current)return;const observer=new IntersectionObserver(values=>{if(values.some(value=>value.isIntersecting)){setVisible(true);observer.disconnect()}},{rootMargin:'80px'});observer.observe(host.current);return()=>observer.disconnect()},[])
   React.useEffect(()=>{if(!visible)return;let stopped=false;images.image(entry).then(value=>{if(!stopped){setSrc(value);setFailed(!value)}}).catch(()=>{if(!stopped)setFailed(true)});return()=>{stopped=true}},[images,entry.block,visible])
   return h('div',{className:`dr-media-card${selected ? ' is-selected' : ''}`,ref:host},
+    group.parts?.length > 1 ? h('select',{value:entry.id,'aria-label':labelFor(entry,t),onChange:event=>{setSrc('');setFailed(false);setPartId(event.target.value)}},
+      group.parts.map(part=>h('option',{key:part.id,value:part.id},`p. ${part.page}`))) : null,
     h('button',{type:'button',className:'dr-media-item',title:entry.caption,'data-media-id':entry.id,'aria-pressed':selected,onClick:select},
       h('span',{className:'dr-media-thumbnail'},src?h('img',{src,alt:labelFor(entry,t),loading:'lazy'}):h('span',null,failed?t('media.thumbnailFailed','Preview unavailable; open the original page'):t('media.thumbnailLoading','Loading preview…'))),
       h('span',{className:'dr-media-item-meta'},labelFor(entry,t),entry.page?` · p.${entry.page}`:''),entry.caption?h(Caption,{entry,reader}):null),

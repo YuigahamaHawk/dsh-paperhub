@@ -21,6 +21,7 @@ import { createPdfRenderQueue, PDF_PAGE_TIMEOUT } from './pdf-render-queue.js'
 import { latexToMathML } from './latex.js'
 import { clamp, clsx } from './util.js'
 import { cropRegionCanvas } from './region-crop.js'
+import { tableReadingOrder } from '../shared/media-index.js'
 import { pdfPointScrollTop, resolveReadingAnchor, visiblePdfPoint } from './source-anchors.js'
 
 const h = React.createElement
@@ -370,7 +371,7 @@ function MathFormula({ latex, fallbackText, t }) {
 }
 
 function PdfReflow({ content, reader, t }) {
-  const pages = React.useMemo(() => (content !== null && Array.isArray(content.pages) ? content.pages.filter((page) => page !== null && typeof page === 'object') : []), [content])
+  const pages = React.useMemo(() => tableReadingOrder(Array.isArray(content?.pages) ? content.pages.filter(page => page && typeof page === 'object') : []), [content])
   // Region keys include source document, coordinates, number masks and exclusions. Retain the
   // bounded cache across tab switches rather than re-rendering every visible figure on return.
   const figurePages = React.useMemo(() => new Set(Array.isArray(content?.figurePages) ? content.figurePages : []), [content])

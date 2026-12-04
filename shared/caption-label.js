@@ -3,6 +3,10 @@ const mediaStart = /^(fig(?:ure)?\.?|table\.?|图|表|附图|附表)\s*([A-Z]?\d
 const normalized = value => String(value ?? '').normalize('NFKC').trim()
 
 export const startsWithMediaLabel = value => mediaStart.test(normalized(value))
+export function isBareMediaLabel(value) {
+  const text = normalized(value), match = mediaStart.exec(text)
+  return Boolean(match && /^[\s.:：|｜]*$/u.test(text.slice(match[0].length)))
+}
 export const isPanelLabel = value => /^(?:\([a-z]\)|[a-z][.)])(?:\s+\S.{0,110})?$/iu.test(normalized(value))
 
 export function captionLabel(value) {

@@ -2,6 +2,7 @@
 import { downloadFile } from './util.js'
 import { mathTokenIssue, protectInlineMath, translatedMathSegments } from '../shared/inline-math.js'
 import { isTranslatable } from '../shared/translation-blocks.js'
+import { tableReadingOrder } from '../shared/media-index.js'
 
 function sanitizeFilename(name) {
   return String(name ?? 'document').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120)
@@ -20,7 +21,7 @@ function htmlToText(html) {
 export function contentToMarkdown(content, { translate, inlineEntries } = {}) {
   if (content === null || typeof content !== 'object') return ''
   const lines = []
-  const blocks = Array.isArray(content.blocks) ? content.blocks : Array.isArray(content.pages) ? content.pages.flatMap((page) => (Array.isArray(page.blocks) ? page.blocks : [])) : []
+  const blocks = Array.isArray(content.blocks) ? content.blocks : Array.isArray(content.pages) ? tableReadingOrder(content.pages).flatMap((page) => (Array.isArray(page.blocks) ? page.blocks : [])) : []
   for (const block of blocks) {
     if (block === null || typeof block !== 'object') continue
     const record = inlineEntries?.[block.id]?.record

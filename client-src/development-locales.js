@@ -1,6 +1,8 @@
 export const DEVELOPMENT_EN={
  'study.rejected':'Excluded {count} candidates that failed evidence checks; the cards below passed.',
  'inline.localUsage':'MinerU local recognition · no additional model API call',
+ 'inline.partial':'Some inline formulas still need review. You can retry this paragraph.',
+ 'inline.batchSummary':'Inline math · completed {done}, need review {partial}, failed {failed}.',
  'parser.engine':'Document parser','parser.engineHint':'Auto prefers an installed local MinerU. Without it, the existing visual model is used. A failed local parse keeps the original page and never silently spends model tokens.',
  'parser.auto':'Auto (prefer local)','parser.local':'Local','parser.vision':'Visual model','parser.tier':'MinerU quality','parser.tierHint':'Basic uses smaller OCR models; standard improves complex formulas and tables with more local compute.',
  'parser.basic':'Basic','parser.standard':'Standard','parser.python':'MinerU Python (optional)','parser.pythonHint':'Leave blank to detect the reader’s local runtime. The environment needs MinerU 4.x and its models.',
@@ -23,6 +25,8 @@ export const DEVELOPMENT_EN={
 export const DEVELOPMENT_ZH={
  'study.rejected':'已排除 {count} 条未通过原文依据校验的候选；下方仅展示已通过的卡片。',
  'inline.localUsage':'MinerU 本机识别 · 无额外模型 API 调用',
+ 'inline.partial':'部分行内公式仍待核对，可重试本段。',
+ 'inline.batchSummary':'段内排版已完成 {done} 段，待核对 {partial} 段，调用失败 {failed} 段。',
  'parser.engine':'文档解析','parser.engineHint':'自动模式优先使用已安装的本机 MinerU；未安装时沿用视觉模型。本机解析失败会保留原版，不会悄悄转成付费模型调用。',
  'parser.auto':'自动（优先本机）','parser.local':'本机','parser.vision':'视觉模型','parser.tier':'MinerU 解析质量','parser.tierHint':'基础档使用较小的 OCR 模型；标准档改善复杂公式和表格，会花费更多本机算力。',
  'parser.basic':'基础','parser.standard':'标准','parser.python':'MinerU Python 路径（可选）','parser.pythonHint':'留空自动检测阅读器的本机运行环境；指定环境需要 MinerU 4.x 及对应模型。',

@@ -50,8 +50,17 @@ function mergeGroups(blocks, groups, headings) {
       continue
     }
     anchor.text = joinText(members)
-    if(group.parserSpans){const record=parserInlineMath(anchor.text,group.parserSpans,group.parserVersion);if(record)anchor.parserInlineMath=record}
+    if(group.parserSpans){const record=parserInlineMath(anchor.text,group.parserSpans,group.parserVersion,{keepUnresolved:true});if(record)anchor.parserInlineMath=record}
     anchor.kind = group.kind ?? 'paragraph'
+    if (anchor.kind === 'paragraph') {
+      // A bookmark or caption repair can split the original group. Its
+      // continuation applies only to the piece that still owns its first run.
+      if (group.continuation?.to === anchor.id) anchor.mineruContinuation = group.continuation
+      if (group.separateBody) anchor.separateBody = true
+      // Keep unowned glyphs visible and selectable. A short mathematical
+      // fragment by itself is not the tail of the page's prose.
+      if (group.unassigned && anchor.text.length <= 16 && /^\S+$/u.test(anchor.text) && /\p{Sm}/u.test(anchor.text)) anchor.unassignedMathFragment = true
+    }
     anchor.sourceIds = members.flatMap(block => block.sourceIds ?? [block.id])
     anchor.sourceRects = members.flatMap(block=>block.sourceRects?.length?block.sourceRects:[rectOf(block)]).filter(Boolean)
     if(anchor.sourceRects.length)anchor.sourceRect=unionRects(anchor.sourceRects)
@@ -103,7 +112,10 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
     const page = { ...next.pages[index] }
     next.pages[index] = page
     const source = answer.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? (page.blocks ?? []).filter(block => !block.visionGenerated)
-    if(answer.sourceBlocks)page.sourceBlocks=answer.sourceBlocks.map(clone)
+    if (answer.sourceBlocks) {
+      page.sourceBlocks = answer.sourceBlocks.map(clone)
+      if (page.sourceBlocks.some(b => b.sourceOrigin === 'pdf-caption-label')) page.nativeCaptionLabelsChecked = true
+    }
     page.visionSourceBlocks = source.map(clone)
     let blocks = source.map(clone)
     const byId = new Map(blocks.map(block => [block.id, block]))
@@ -148,6 +160,10 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
         recognizedLatex:region.latex,
         confidence: Number(region.confidence ?? 1), sourceIds: members.flatMap(block => block.sourceIds ?? [block.id]),
         visionRect: { x: bbox[0], y: bbox[1], w: bbox[2] - bbox[0], h: bbox[3] - bbox[1] },
+      }
+      if (region.kind === 'table') {
+        if (region.continuesPreviousTable) asset.continuesPreviousTable = true
+        if (region.captionId && !byId.has(region.captionId)) asset.remoteTableCaption = true
       }
       if (region.kind === 'formula' && region.number) {
         const printed = (page.equationNumbers ?? []).filter(item => String(item.number) === String(region.number) && item.rect.y + item.rect.h / 2 >= rect.y && item.rect.y + item.rect.h / 2 <= rect.y + rect.h).sort((a,b) => b.rect.x - a.rect.x)[0]
@@ -216,6 +232,7 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
     page.layoutFailed=false
     page.layoutError=undefined
     page.vision = { version: VISION_LAYOUT_VERSION, engine:answer.source??'vision',at: Date.now(), cached: answer.cached === true, model: result.model ?? '', evidence: answer.evidence ?? null, request: answer.request ?? null, regions: assets.length, mediaContract: answer.mediaContract }
+    if (answer.source === 'mineru') page.vision.bodyTailSourceId = answer.bodyTailSourceId ?? null
     pages++
   }
   // Unchanged pages retain their identity. During progressive layout only the

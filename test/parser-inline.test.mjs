@@ -1,7 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {parserInlineMath,contentInlineRecords} from '../shared/parser-inline.js'
-import {validateInlineMath,protectInlineMath,translatedMathSegments} from '../shared/inline-math.js'
+import {validateInlineMath,protectInlineMath,translatedMathSegments,inlineMathBatchBlocks,markUncoveredInlineMath} from '../shared/inline-math.js'
+import {readInlineRecord,combineInlineRecords} from '../shared/inline-math-record.js'
+import {applyLayoutPlan} from '../client-src/layout-plan.js'
 const t=content=>({type:'text',content}),m=content=>({type:'equation_inline',content})
 
 test('unique parser prose anchors recover subscripts and fractions without rewriting any native prose',()=>{
@@ -35,4 +37,81 @@ test('saved user toggles override matching parser records while stale records ca
  const text='The expression x i is defined here.',seed=parserInlineMath(text,[t('The expression '),m('x_i'),t(' is defined here.')]),content={pages:[{blocks:[{id:'a',text,parserInlineMath:seed}]}]}
  assert.equal(contentInlineRecords(content,{a:{...seed,enabled:false}}).a.enabled,false)
  assert.equal(contentInlineRecords(content,{a:{...seed,source:'old source',enabled:false}}).a.enabled,true)
+})
+
+const before = 'The source expression ', after = ' is shown in this paragraph.'
+const parser = (src,latex) => parserInlineMath(before+src+after,[t(before),m(latex),t(after)])
+const visual = (src,latex) => validateInlineMath({formulas:[{source:src,latex,confidence:.99}]},src)
+
+test('both recognition routes reject explicit contradictory mathematics and preserve supported readings', () => {
+  const cases = [
+    ['x/y','\\frac{y}{x}','\\frac{x}{y}'], ['r=a/b','r=\\frac{b}{a}','r=\\frac{a}{b}'],
+    ['(x+y)/(p-q)','\\frac{p-q}{x+y}','\\frac{x+y}{p-q}'],
+    ['x₂','x^2','x_2'], ['x¹²','x_{12}','x^{12}'], ['x_i','x^i','x_i'],
+    ['x + y','x-y','x+y'], ['x−y','y−x','x-y'], ['x=2','x=-2','x=2'],
+    ['x 2','x_{20}','x_2'], ['x=2','y=2','x=2'], ['x<2','x>2','x<2'],
+    ['\\frac{a}{b}','\\frac{b}{a}','a/b'], ['r = 0 . 5','r=0.55','r=0.5'],
+  ]
+  for (const [src,wrong,right] of cases) {
+    assert.equal(parser(src,wrong),null,src+' '+wrong)
+    assert.throws(()=>visual(src,wrong),undefined,src+' '+wrong)
+    assert.equal(parser(src,right)?.maths,1,src+' '+right)
+    assert.equal(visual(src,right).maths,1,src+' '+right)
+  }
+  // A flattened run cannot distinguish a subscript from a superscript.
+  assert.equal(visual('x 2','x^2').maths,1)
+  assert.equal(parser('x 2','x^2').maths,1)
+})
+
+test('unresolved parser candidates survive before, during and after a repair, including a paragraph with zero accepted formulas', () => {
+  const prose='The source expression ', between=' should agree with the constant ', tail=' in this document.'
+  const text=prose+'x/y'+between+'z₂'+tail
+  const record=parserInlineMath(text,[t(prose),m('\\frac{y}{x}'),t(between),m('z_2'),t(tail)],'4',{keepUnresolved:true})
+  const block={id:'p',kind:'paragraph',text,parserInlineMath:record,rect:{x:.1,y:.1,w:.4,h:.05}}
+  const content={pages:[{n:1,blocks:[block]}]}
+  const queue=r=>inlineMathBatchBlocks(content,{p:{record:r}}).map(b=>b.id)
+  const badStart=text.indexOf('x/y')
+  assert.equal(record.maths,1)
+  assert.deepEqual(record.gaps,[{start:badStart,end:badStart+3}])
+  const empty=validateInlineMath({formulas:[]},text)
+  const noChange=combineInlineRecords(record,empty)
+  assert.equal(noChange.maths,1)
+  assert.deepEqual(queue(noChange),['p'])
+  assert.deepEqual(queue({...noChange,enabled:false}),[])
+  const repaired=combineInlineRecords(noChange,validateInlineMath({formulas:[{source:'x/y',latex:'\\frac{x}{y}',confidence:.99}]},text))
+  assert.equal(repaired.maths,2)
+  assert.deepEqual(repaired.gaps,[])
+  assert.deepEqual(queue(repaired),[])
+  assert.equal(contentInlineRecords(content,{p:repaired}).p.maths,2)
+  assert.deepEqual(contentInlineRecords(content,{p:repaired}).p.gaps,[])
+  assert.match(protectInlineMath(repaired),/⟦DSHMATH_A⟧.*⟦DSHMATH_B⟧/)
+  const unaligned=parserInlineMath('This paragraph mentions symbol n here.',[t('Unmatched prose'),m('n'),t('near the end.')],'4',{keepUnresolved:true})
+  assert.equal(unaligned.maths,0)
+  assert.equal(unaligned.gaps.length,1)
+  assert.deepEqual(inlineMathBatchBlocks({pages:[{n:1,blocks:[{...block,text:unaligned.source,parserInlineMath:unaligned}]}]},{}).map(b=>b.id),['p'])
+})
+
+test('reading v1 records revisits each formula independently and flags remaining evidence across regrouping', () => {
+  const text='The result x/y agrees with y₂'
+  const legacy={version:1,source:text,enabled:true,origin:{engine:'mineru'},segments:[
+    {type:'text',text:'The result '},{type:'math',source:'x/y',latex:'\\frac{y}{x}',alignment:'unique-prose-context'},
+    {type:'text',text:' agrees with '},{type:'math',source:'y₂',latex:'y_2',alignment:'unique-prose-context'}]}
+  const record=readInlineRecord(legacy,text)
+  assert.equal(record.version,2);assert.equal(record.maths,1)
+  assert.equal(record.gaps.length,1);assert.equal(record.segments.at(-1).latex,'y_2')
+  assert.equal(legacy.version,1);assert.equal(legacy.segments[1].latex,'\\frac{y}{x}')
+  assert.equal(readInlineRecord(legacy,'Changed source'),null)
+  const a={id:'a',kind:'paragraph',text:'The initial test compares',sourceRect:{x:.1,y:.1,w:.7,h:.02}}
+  const b={id:'b',kind:'paragraph',text,parserInlineMath:record,sourceRect:{x:.1,y:.6,w:.7,h:.02}}
+  const planned=applyLayoutPlan({pages:[{n:1,blocks:[a]},{n:2,blocks:[b]}]},{windows:[{groups:[['a','b']]}]})
+  const joined=planned.content.pages[0].blocks[0]
+  assert.equal(joined.parserInlineMath?.source,joined.text)
+  const [gap]=joined.parserInlineMath.gaps
+  assert.equal(joined.text.slice(gap.start,gap.end),'x/y')
+})
+
+test('plain retained text records clear mathematical omissions without tagging URL punctuation', () => {
+  const text='Given x/y, let v² be the result. See https://host.test/x/y.'
+  const marked=markUncoveredInlineMath(validateInlineMath({formulas:[]},text))
+  assert.deepEqual(marked.gaps.map(g=>text.slice(g.start,g.end)),['x/y','v²'])
 })

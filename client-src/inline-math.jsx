@@ -1,6 +1,8 @@
 import React from 'react'
 import { loadPdfjs, renderPdfPage } from './pdf-engine.js'
-import { inlineMathMarkup, paragraphSourceRects, protectInlineMath, translatedMathSegments, validateInlineMath, INLINE_MATH_VERSION, inlineTokenTotal, inlineMathBatchBlocks, isInlineMathParagraph } from '../shared/inline-math.js'
+import { inlineMathMarkup, protectInlineMath, translatedMathSegments, hasInlineMathGaps, inlineTokenTotal, inlineMathBatchBlocks, isInlineMathParagraph } from '../shared/inline-math.js'
+import { paragraphCropPlan } from '../shared/inline-math-crops.js'
+import { readInlineRecord } from '../shared/inline-math-record.js'
 import { IconRefresh, IconSpark, IconCheck, Spinner } from './icons.jsx'
 import { MenuItem } from './ui.jsx'
 import { contentInlineRecords } from '../shared/parser-inline.js'
@@ -16,31 +18,45 @@ async function openInlinePdf(api, docId, signal) {
   return pdfjs.getDocument({ data: new Uint8Array(bytes), cMapUrl: assets.cMapUrl, cMapPacked: true, standardFontDataUrl: assets.standardFontDataUrl }).promise
 }
 
-export async function renderParagraphImages({ api, docId, content, block, signal, sharedPdf }) {
-  const locations = paragraphSourceRects(content, block)
+export async function renderParagraphImages({ api, docId, content, block, signal, sharedPdf, focusRecord }) {
+  const {locations} = paragraphCropPlan(content,block,focusRecord)
   if (!locations.length || locations.length > 4) throw new Error('无法定位本段的原版区域，或本段超过4页')
   const pdf = sharedPdf ?? await openInlinePdf(api, docId, signal)
   const images = []
+  let canvas, renderedPage
   try {
     for (const location of locations) {
       if (signal?.aborted) throw new Error('cancelled')
-      const { canvas } = await renderPdfPage(pdf, location.page, { scale: 2.5, dpr: 1, signal })
+      if(location.page!==renderedPage) {
+        if(canvas)canvas.width=canvas.height=1
+        canvas=(await renderPdfPage(pdf, location.page, { scale: 2.5, dpr: 1, signal })).canvas
+        renderedPage=location.page
+      }
       const { x, y, w, h } = location.rect
       const crop = document.createElement('canvas')
       crop.width = Math.max(1, Math.ceil(canvas.width * w)); crop.height = Math.max(1, Math.ceil(canvas.height * h))
       const ctx = crop.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, crop.width, crop.height)
       ctx.drawImage(canvas, canvas.width * x, canvas.height * y, canvas.width * w, canvas.height * h, 0, 0, crop.width, crop.height)
       images.push({ ...location, imageBase64: crop.toDataURL('image/jpeg', 0.92).split(',')[1] })
-      canvas.width = canvas.height = crop.width = crop.height = 1
+      crop.width = crop.height = 1
     }
-  } finally { if (!sharedPdf) await pdf.destroy() }
+  } finally {
+    if(canvas)canvas.width=canvas.height=1
+    if (!sharedPdf) await pdf.destroy()
+  }
   return images
 }
 
 export function useInlineMath({ api, doc, content, settings, onLayout, session }) {
   const matching = entries => {
     const blocks=content?.blocks??(content?.pages??[]).flatMap(page=>page.blocks??[]),byId=new Map(blocks.map(block=>[block.id,block]))
-    return Object.fromEntries(Object.entries(entries??{}).filter(([id,entry])=>byId.has(id)&&(!entry.record||entry.record.source===byId.get(id).text)))
+    const valid={}
+    for(const [id,entry] of Object.entries(entries??{})){
+      if(!byId.has(id))continue
+      const record=entry.record&&readInlineRecord(entry.record,byId.get(id).text)
+      if(!entry.record||record)valid[id]={...entry,record}
+    }
+    return valid
   }
   const seeds=()=>Object.fromEntries(Object.entries(contentInlineRecords(content)).map(([id,record])=>[id,{record,cached:true}]))
   const [entries, setEntries] = React.useState(()=>({...seeds(),...matching(session?.inlineEntries)}))
@@ -57,7 +73,8 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
     if (doc?.format === 'pdf') api.rpc('inline.list', { id: doc.id }).then(result => {
       const loaded = {}
       for (const [id, record] of Object.entries(result.blocks ?? {})) {
-        try { if (record.version === INLINE_MATH_VERSION) loaded[id] = { record: { ...record, ...validateInlineMath(record, record.source, {sourceAlignedParser:record.origin?.engine==='mineru'}) }, cached: true } } catch { /* keep the readable original */ }
+        const valid=readInlineRecord(record,record.source)
+        if(valid)loaded[id]={record:valid,cached:true}
       }
       if (generation === epoch.current) setEntries(current => ({ ...matching(current), ...matching(loaded), ...Object.fromEntries(Object.entries(matching(current)).filter(([,entry])=>entry.pending||entry.record&&!entry.cached)) }))
     }).catch(() => {}).finally(() => { if (generation === epoch.current) setReady(true) })
@@ -81,12 +98,13 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
     controllers.current.set(block.id, controller)
     setEntries(current => ({ ...current, [block.id]: { ...current[block.id], pending: true, error: '' } }))
     try {
-      const { content, settings } = snapshot.current
-      const images = await renderParagraphImages({ api, docId: doc.id, content, block, signal: controller.signal, sharedPdf })
-      const result = await api.stream('ai.inlineMath', { docId: doc.id, blockId: block.id, source: block.text, images, force, modelRef: settings.ai.active?.vision }, {}, controller.signal)
+      const { content, settings, entries } = snapshot.current
+      const focusGaps=!!sharedPdf && !force
+      const images = await renderParagraphImages({ api, docId: doc.id, content, block, signal: controller.signal, sharedPdf, focusRecord:focusGaps?entries[block.id]?.record:null })
+      const result = await api.stream('ai.inlineMath', { docId: doc.id, blockId: block.id, source: block.text, images, force, focusGaps, modelRef: settings.ai.active?.vision }, {}, controller.signal)
       if (generation !== epoch.current || controller.signal.aborted) return null
       setEntries(current => ({ ...current, [block.id]: { record: result.record, cached: result.cached, pending: false } }))
-      return { ok: true }
+      return { ok: true, partial: hasInlineMathGaps(result.record) }
     } catch (error) {
       if (generation === epoch.current) setEntries(current => ({ ...current, [block.id]: { ...current[block.id], pending: false, error: controller.signal.aborted ? '' : String(error.message ?? error), errorCode: error.code, failedRequest: controller.signal.aborted ? null : error.request } }))
       return controller.signal.aborted ? null : { ok: false, code: error.code, message: String(error.message ?? error) }
@@ -102,7 +120,7 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
     const { content, entries, ready } = snapshot.current
     if (doc?.format !== 'pdf' || !ready || batchRun.current || controllers.current.size) return null
     const blocks = inlineMathBatchBlocks(content, entries)
-    const result = { total: blocks.length, processed: 0, failed: 0, error: '' }
+    const result = { total: blocks.length, processed: 0, partial: 0, failed: 0, error: '' }
     if (!blocks.length) return result
     const controller = new AbortController(), generation = epoch.current
     batchRun.current = controller
@@ -117,6 +135,7 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
         if (outcome) {
           result.processed++
           if (!outcome.ok) result.failed++
+          else if (outcome.partial) result.partial++
         }
         setBatch({ ...result })
         if (['model-not-configured', 'model-unavailable', 'vision-unsupported', 'vision-unavailable', 'unauthorized', 'network'].includes(outcome?.code)) {
@@ -197,6 +216,7 @@ export function InlineMathTools({ block, service, t }) {
   const action = t('inline.action', 'Refine inline math')
   const status = state.pending ? t('inline.cancelHint', 'Recognizing… click to cancel')
     : state.error ? t('inline.errorHint', 'Recognition failed; original text kept. Click to retry.')
+    : hasInlineMathGaps(record) ? t('inline.partial','Some formulas still need review')
     : record ? t(record.maths ? 'inline.completed' : 'inline.none', record.maths ? 'Completed' : 'No inline math found') : ''
   const errorReason = state.error ? `${t('inline.reason', 'Reason')}: ${state.error}` : ''
   const openMenu = () => {
@@ -217,7 +237,7 @@ export function InlineMathTools({ block, service, t }) {
       disabled: !record && !state.pending && service.busy >= 2, onClick: click,
       onContextMenu: event => { if (record) { event.preventDefault(); openMenu() } } },
       state.pending ? h(Spinner, { size: 16 }) : h(IconSpark, { size: 17 }),
-      record?.enabled && !state.pending ? h(IconCheck, { size: 8, className: 'dr-inline-done-badge' }) : null),
+      record?.enabled && !state.pending && !hasInlineMathGaps(record) ? h(IconCheck, { size: 8, className: 'dr-inline-done-badge' }) : null),
     h('div', { className: 'dr-inline-tooltip', id: tooltipId, role: 'tooltip', 'data-suppressed': open },
       h('strong', null, action), status ? h('div', null, status) : null,
       record ? h('div', null, `${t('inline.savedUsage', 'Saved recognition usage')}: ${usageLabel}`) : null,
