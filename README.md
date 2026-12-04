@@ -10,6 +10,12 @@
   <a href="./README_en.md">English</a>
 </p>
 
+<div align="center">
+
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/yuigahamahawk/dsh-paperhub)
+
+</div>
+
 在同一个书库里整理论文和电子书。打开文献后，可以逐段对照原文与译文，沿着图表和重点回到原文，也可以批注、提问和导出。
 
 ## 文献库

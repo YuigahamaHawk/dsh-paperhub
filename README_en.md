@@ -10,6 +10,12 @@
   <a href="./README.md">简体中文</a>
 </p>
 
+<div align="center">
+
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/yuigahamahawk/dsh-paperhub)
+
+</div>
+
 Keep papers and ebooks in one library. Read each paragraph alongside its translation, jump from figures and key findings to the original text, and annotate, ask questions, or export as you read.
 
 ## Library
