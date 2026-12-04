@@ -1,4 +1,4 @@
-<p align="center"><img src="./icon.svg" width="72" height="72" alt="dsh-paperhub logo" /></p>
+<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="Whale-chan sliding a red hardcover into a bookshelf" /></p>
 <h1 align="center">dsh-paperhub</h1>
 <p align="center">An AI-powered literature library and reader for DeepSeek Harness</p>
 <p align="center">
@@ -134,3 +134,5 @@ Issues and pull requests are welcome. For document-specific bugs, include the DS
 ## License
 
 dsh-paperhub is released under the [MIT License](LICENSE). Bundled components such as PDF.js, KaTeX, and fonts retain their own copyright and license notices. [Third-party notices](assets/licenses/README.md)
+
+The header illustration was generated for PaperHub with Jimeng Seedream 5.5. Thanks to 上善无形, ZipZipPipe, and the other artists who shaped the community’s Whale-chan character. [Character credits](https://github.com/Neko3000/deepseek-whalechan#-character-ip--fanwork-copyright-attribution)

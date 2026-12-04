@@ -1,4 +1,4 @@
-<p align="center"><img src="./icon.svg" width="72" height="72" alt="dsh-paperhub 标志" /></p>
+<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="鲸鱼娘把一本红色精装书推入书架" /></p>
 <h1 align="center">dsh-paperhub</h1>
 <p align="center">DeepSeek Harness 的智能文献库与阅读器</p>
 <p align="center">
@@ -135,3 +135,5 @@ dsh plugin --profile desktop add "link:$source"
 ## 许可证
 
 dsh-paperhub 源码采用 [MIT 许可证](LICENSE)。随插件分发的 PDF.js、KaTeX 及相关资源保留各自的版权和许可声明。[第三方许可](assets/licenses/README.md)
+
+页首插画由即梦 Seedream 5.5 为 PaperHub 生成。感谢上善无形、ZipZipPipe 等创作者塑造了社区熟悉的鲸鱼娘形象。[角色创作来源](https://github.com/Neko3000/deepseek-whalechan#-character-ip--fanwork-copyright-attribution)
