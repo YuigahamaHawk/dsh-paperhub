@@ -18,8 +18,11 @@ import {
   median,
 } from './reflow.js'
 import { pdfBookmarkTarget } from './toc.js'
+import { printedSectionOutline } from './pdf-sections.js'
 import { viewportTextItems, unionRects } from './pdf-geometry.js'
 import { includeNativeCaptionLabels } from './pdf-caption-labels.js'
+import { embeddedPdfTitle, printedPdfTitle } from './pdf-title.js'
+import { embeddedImageRects, mixedPageFigures } from './pdf-base-figures.js'
 
 /** Hard extraction limits (see PdfContent meta in DESIGN.md). */
 export const DEFAULT_PDF_LIMITS = { maxPages: 800, maxChars: 12_000_000 }
@@ -297,15 +300,16 @@ async function readDocumentMeta(pdf) {
   } catch {
     /* metadata is optional */
   }
-  let xmpTitle = ''
+  let xmpTitle, xmpAuthor
   try {
-    xmpTitle = String(metadata?.get?.('dc:title') ?? '')
+    xmpTitle = metadata?.get?.('dc:title')
+    xmpAuthor = metadata?.get?.('dc:creator')
   } catch {
-    xmpTitle = ''
+    /* malformed or missing XMP does not invalidate the info dictionary */
   }
   return {
-    title: readMetaString([info?.Title, info?.title, xmpTitle]),
-    author: readMetaString([info?.Author, info?.author]),
+    title: embeddedPdfTitle(info?.Title, info?.title, xmpTitle),
+    author: readMetaString([info?.Author, info?.author, Array.isArray(xmpAuthor) ? xmpAuthor.filter(name => typeof name === 'string').join('; ') : xmpAuthor]),
   }
 }
 
@@ -622,14 +626,19 @@ export function mergeFormulaFragments(blocks) {
     if (block === null || typeof block !== 'object') continue
     const text = String(block.text ?? '').trim()
     const mathChars = (text.match(FORMULA_MATH_RE) ?? []).length
-    const proseLike = mathChars === 0 && /^[A-Z][a-z]{2,}(?:\s+[a-z]{2,}){2,}/.test(text)
+    const proseLike = /\b(?:[a-z]{3,}\s+){2}[a-z]{3,}\b/i.test(text)
+    const sectionStart = /^(?:[IVXLCDM]+|[A-Z])\.\s+\p{Lu}[\p{L} -]{3}/u.test(text)
+    if (block.kind !== 'formula' && (proseLike || sectionStart)) {
+      flush()
+      merged.push(block)
+      continue
+    }
     const canContinue =
       group.length > 0 &&
       group.length < 10 &&
       (block.kind === 'paragraph' || block.kind === 'formula' || block.kind === 'list' || (block.kind === 'footnote' && text.length <= 4)) &&
       text !== '' &&
       text.length <= 140 &&
-      !proseLike &&
       (text.length <= 70 || mathChars > 0)
     if (isFormulaLikeBlock(block) || canContinue) {
       group.push(block)
@@ -1110,6 +1119,27 @@ export async function importPdf(arrayBuffer, opts = {}) {
       }
       const allCaptions = consolidated.filter(isCaptionBlock)
       const hasTableCaption = allCaptions.some((block) => /^(?:table|表)\s*[\d一二三四五六七八九十]/i.test(String(block.text ?? '').trim()))
+      // A vertical interval measured from a figure caption is not a safe crop
+      // across both columns or through earlier prose on a mixed page. Preserve
+      // all reading blocks; use the original image geometry when available.
+      const mixedFigures = !hasTableCaption && allCaptions.some(cap =>
+        consolidated.some(b => b.y > cap.y + 2 && (b.kind === 'heading' || isBodyLikeBlock(b))))
+      if (mixedFigures) {
+        let imageRects = []
+        try {
+          const nativePage = await pdf.getPage(page.n)
+          try {
+            imageRects = embeddedImageRects(await nativePage.getOperatorList(), nativePage.getViewport({scale:1}), pdfjs)
+          } finally {
+            nativePage.cleanup()
+          }
+        } catch { /* The text and the link to the original page remain available. */ }
+        const mixed = mixedPageFigures(consolidated, sourceBlocks, imageRects, page.n, isCaptionBlock)
+        pages.push({ n: page.n, blocks: mixed.blocks })
+        figurePages.push(page.n)
+        figureCount += mixed.count
+        continue
+      }
       if (!hasTableCaption && allCaptions.length > 1) {
         // A page can hold several charts, each with its own caption. Crop each figure separately and
         // keep every caption as text instead of swallowing the whole page into one image.
@@ -1236,13 +1266,13 @@ export async function importPdf(arrayBuffer, opts = {}) {
     mergeParagraphContinuations(pages)
     for (const page of pages) Object.assign(page, sourcePages.get(page.n) ?? {})
     let toc = await buildToc(pdf, pages)
-    if (toc.length === 0) toc = buildHeadingToc(pages)
+    if (toc.length === 0) toc = printedSectionOutline(pages, buildHeadingToc(pages))
     onStage?.('blocks')
     const thumbDataUrl = await renderThumbnail(pdf)
     onStage?.('thumb')
     onProgress?.({ done: pageLimit, total: pageLimit })
 
-    const meta = { title: documentMeta.title, author: documentMeta.author, pageCount }
+    const meta = { title: documentMeta.title || printedPdfTitle(extracted[0], documentMedianFontSize), author: documentMeta.author, pageCount }
     if (meta.title === '') delete meta.title
     if (meta.author === '') delete meta.author
     if (truncated) {

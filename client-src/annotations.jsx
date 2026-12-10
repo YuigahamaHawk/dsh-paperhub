@@ -13,7 +13,7 @@ import { useReader, useToast } from './store.jsx'
 import { Button, IconButton, Textarea } from './ui.jsx'
 import { IconCopy, IconHighlighter, IconNote, IconSpark, IconTranslate, IconUnderline } from './icons.jsx'
 import { clamp, clsx, copyText } from './util.js'
-import { collectSourceSegments, sourcePoint } from './source-anchors.js'
+import { collectSourceSegments, matchMathSpacing, sourcePoint } from './source-anchors.js'
 
 /** Highlight palette, in toolbar order. */
 export const ANNOTATION_COLORS = ['yellow', 'green', 'blue', 'pink', 'purple']
@@ -606,10 +606,11 @@ function pickNearest(candidates, wantedStart) {
 /**
  * Locate `quote` inside the rendered block text, preferring the occurrence nearest the annotation
  * offset. ReaderShell normalises selection whitespace, so a whitespace-insensitive pass follows
- * the exact one; the caller falls back to raw offsets when neither matches.
+ * the exact one.
  */
 function findQuoteMatch(text, quote, wantedStart) {
   if (quote === '' || text === '') return null
+  if (Number.isInteger(wantedStart) && wantedStart >= 0 && text.startsWith(quote, wantedStart)) return { start:wantedStart, length:quote.length }
   const exact = []
   let from = 0
   while (exact.length < 64) {
@@ -654,15 +655,11 @@ function annotationRange(blockEl, annotation) {
   let length = 0
 
   if (quote !== '') {
-    const match = findQuoteMatch(text, quote, wantedStart)
-    if (match !== null) {
-      start = match.start
-      length = match.length
-    }
-  }
-
-  if(start<0&&annotation.target?.layer==='translation'&&quote)return null
-  if (start < 0) {
+    const match = findQuoteMatch(text, quote, wantedStart) ?? matchMathSpacing(text, quote, segments)
+    if (!match) return null
+    start = match.start
+    length = match.length
+  } else {
     const rawStart = Number.isFinite(wantedStart) ? Math.max(0, Math.trunc(wantedStart)) : 0
     const rawEnd = Number.isFinite(Number(target.end)) ? Math.max(rawStart, Math.trunc(Number(target.end))) : rawStart + Math.max(1, quote.length)
     if (rawStart >= text.length) return null

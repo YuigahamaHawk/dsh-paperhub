@@ -41,6 +41,7 @@ function MediaCard({entry:group,reader,images}){
   const [partId,setPartId]=React.useState(null)
   const entry=group.parts?.find(part=>part.id===partId) ?? group
   const host=React.useRef(null),[src,setSrc]=React.useState(''),[failed,setFailed]=React.useState(false),[visible,setVisible]=React.useState(false)
+  const [attempt, setAttempt] = React.useState(0)
   const {t}=reader
   const selected = reader.askSource?.kind === 'media' && reader.askSource.id === entry.id
   const source = {
@@ -52,14 +53,23 @@ function MediaCard({entry:group,reader,images}){
     reader.jumpTo({ blockId: entry.id })
   }
   React.useEffect(()=>{if(!host.current)return;const observer=new IntersectionObserver(values=>{if(values.some(value=>value.isIntersecting)){setVisible(true);observer.disconnect()}},{rootMargin:'80px'});observer.observe(host.current);return()=>observer.disconnect()},[])
-  React.useEffect(()=>{if(!visible)return;let stopped=false;images.image(entry).then(value=>{if(!stopped){setSrc(value);setFailed(!value)}}).catch(()=>{if(!stopped)setFailed(true)});return()=>{stopped=true}},[images,entry.block,visible])
+  React.useEffect(() => {
+    if (!visible) return
+    let stopped = false
+    images.image(entry, { retry: attempt > 0 }).then(value => {
+      if (!stopped) { setSrc(value); setFailed(!value) }
+    }).catch(() => { if (!stopped) setFailed(true) })
+    return () => { stopped = true }
+  }, [images, entry.block, visible, attempt])
   return h('div',{className:`dr-media-card${selected ? ' is-selected' : ''}`,ref:host},
     group.parts?.length > 1 ? h('select',{value:entry.id,'aria-label':labelFor(entry,t),onChange:event=>{setSrc('');setFailed(false);setPartId(event.target.value)}},
       group.parts.map(part=>h('option',{key:part.id,value:part.id},`p. ${part.page}`))) : null,
     h('button',{type:'button',className:'dr-media-item',title:entry.caption,'data-media-id':entry.id,'aria-pressed':selected,onClick:select},
-      h('span',{className:'dr-media-thumbnail'},src?h('img',{src,alt:labelFor(entry,t),loading:'lazy'}):h('span',null,failed?t('media.thumbnailFailed','Preview unavailable; open the original page'):t('media.thumbnailLoading','Loading preview…'))),
+      h('span',{className:'dr-media-thumbnail'},src?h('img',{src,alt:labelFor(entry,t),loading:'lazy',onError:()=>{setSrc('');setFailed(true)}}):h('span',null,failed?t('media.thumbnailFailed','Preview unavailable'):t('media.thumbnailLoading','Loading preview…'))),
       h('span',{className:'dr-media-item-meta'},labelFor(entry,t),entry.page?` · p.${entry.page}`:''),entry.caption?h(Caption,{entry,reader}):null),
-    src || selected ? h('div',{className:'dr-media-card-actions'},
+    src || selected || failed ? h('div',{className:'dr-media-card-actions'},
+      failed ? h(Button,{size:'sm',variant:'ghost',onClick:()=>{setFailed(false);setAttempt(n=>n+1)}},t('media.retry','Retry preview')) : null,
+      failed && reader.doc.format === 'pdf' && entry.page ? h(Button,{size:'sm',variant:'ghost',onClick:()=>reader.jumpTo({page:entry.page})},t('media.original','Open original page')) : null,
       selected ? h(Button,{size:'sm',variant:'ghost',icon:h(IconChat,{size:13}),onClick:()=>reader.askAbout(source)},t('ai.askSource','Ask about this')) : null,
       src ? h(Button,{size:'sm',variant:'ghost',onClick:()=>reader.previewMedia?.({blockId:entry.id,src})},t('media.enlarge','Enlarge figure')) : null,
     ) : null)

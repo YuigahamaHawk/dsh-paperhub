@@ -124,6 +124,24 @@ function inkBounds({ width, height, pixels }, [left, top, right, bottom], seed) 
   ]
 }
 
+// Split adjacent content in an observed horizontal whitespace band. A table's
+// lower rule can lie on its detector boundary and has no glyph to mask later.
+function whitespaceDivider({width, height, pixels}, left, right, top, bottom) {
+  const x0 = Math.max(0, Math.floor(left * width)), x1 = Math.min(width, Math.ceil(right * width))
+  let run = 0, longest = 0, middle
+  for (let y = Math.ceil(top * height); y < Math.floor(bottom * height); y++) {
+    run++
+    for (let x = x0; x < x1; x++) {
+      if (pixels[y * width + x]) { run = 0; break }
+    }
+    if (run > longest) {
+      longest = run
+      middle = (y + 1 - run / 2) / height
+    }
+  }
+  return longest >= 3 ? middle : undefined
+}
+
 // Some publishers draw a running rule instead of exposing a header text run.
 // Only cut a thin, isolated full-width rule with header ink above it.
 function runningRuleBottom({ width, height, pixels }, seedTop) {
@@ -235,7 +253,10 @@ export function checkFigureGeometry(sourcePage, answer, ink) {
     }
     groups = groups.filter(group => !reassigned.has(group) && group !== continuation?.group)
     if (continuation) groups = groups.map(group => group === caption.group ? { ...group, ids: [...group.ids, ...continuation.group.ids] } : group)
-    replaced.set(anchor, { ...anchor, bbox, clipBox, candidateIds: [...candidateIds], number, afterBlockId: null })
+    const above = top > 0 ? whitespaceDivider(ink, left, right, top, bbox[1]) : undefined
+    const below = whitespaceDivider(ink, left, right, bbox[3], capTop)
+    const cropYBounds = above !== undefined || below !== undefined ? [above ?? 0, below ?? 1] : undefined
+    replaced.set(anchor, { ...anchor, bbox, clipBox, cropYBounds, candidateIds: [...candidateIds], number, afterBlockId: null })
   }
   if (!replaced.size) return answer
   return {

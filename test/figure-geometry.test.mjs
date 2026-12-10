@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkFigureGeometry } from '../client-src/figure-geometry.js'
-import { constrainMediaCaptions } from '../client-src/layout-captions.js'
+import { constrainMediaCaptions, pairCheckedMedia } from '../client-src/layout-captions.js'
 import { includeNativeCaptionLabels, parserHasBareCaptionLabel } from '../client-src/pdf-caption-labels.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
+import { cropRegionCanvas } from '../client-src/region-crop.js'
 
 const size = 1000
 function raster(boxes) {
@@ -23,6 +24,86 @@ function verifyCaptions(blocks, regions, ink, links) {
   return constrainMediaCaptions({ n: 1, sourceBlocks: blocks }, { n: 1, regions, textBlocks }, ink, links)
 }
 const caption = (id, text, box) => ({ ...source(id, text, box), kind: 'caption' })
+
+test('aligned names inside a pixel-verified numbered figure belong to its legend; an isolated label still requires verification', () => {
+  const blocks = [
+    caption('left', 'Locations served', [.16,.41,.31,.43]),
+    caption('right', 'Unserved locations', [.53,.41,.71,.43]),
+    caption('below', 'Charging locations', [.53,.44,.72,.46]),
+    caption('printed', 'Figure 8. Distribution of locations.', [.12,.56,.82,.59]),
+  ]
+  const region = { ...figure('plot', [.08,.13,.87,.52], 'printed'), clipBox:[.06,.10,.90,.55] }
+  const run = sourceBlocks => pairCheckedMedia({ n:1, sourceBlocks }, {
+    regions:[region], textBlocks:sourceBlocks.map(b => ({kind:'caption', captionKind:'figure', ids:[b.id]})),
+  }, new Map())
+  const result = run(blocks)
+  assert.equal(result.error, undefined)
+  assert.equal(result.regions[0].captionId, 'printed')
+  assert.deepEqual(new Set(result.regions[0].candidateIds), new Set(['left', 'right', 'below']))
+  assert.deepEqual(result.textBlocks.flatMap(g => g.ids), ['printed'])
+  assert.match(run([blocks[0],blocks[3]]).error, /Cannot verify/)
+})
+
+test('internal table groups share a printed caption only with matching columns, group names and uninterrupted geometry', () => {
+  const table = (captionId, bbox, candidateIds) => ({ kind:'table', captionId, bbox, candidateIds })
+  const blocks = [
+    caption('title','Table 2. Model performance.',[.2,.11,.8,.13]),
+    source('group1','Dataset group 1',[.42,.16,.58,.18]),
+    caption('group2','Dataset group 2',[.42,.31,.58,.33]),
+  ]
+  for (const [prefix, y] of [['a',.20], ['b',.35]]) {
+    for (const [i, name] of ['Method','Precision','Recall'].entries()) {
+      blocks.push(source(prefix+i, name, [.15+i*.24,y,.31+i*.24,y+.016]))
+    }
+  }
+  const regions = [table('title',[.10,.15,.89,.30],['group1','a0','a1','a2']),
+    table('group2',[.10,.34,.89,.47],['b0','b1','b2'])]
+  const run = rows => constrainMediaCaptions({n:1,sourceBlocks:rows},{n:1,regions,
+    textBlocks:rows.filter(b=>b.kind==='caption').map(b=>({kind:'caption', captionKind:'table',ids:[b.id]}))})
+  const merged = run(blocks)
+  assert.equal(merged.error, undefined)
+  assert.equal(merged.regions.length, 1)
+  assert.equal(merged.regions[0].captionId, 'title')
+  assert.ok(merged.regions[0].candidateIds.includes('group2'))
+  const separate = run(blocks.map(b=>b.id==='group2'?{...b,text:'Table 3. Model performance.'}:b))
+  assert.equal(separate.regions.length, 2)
+  const changedColumn = run(blocks.map(b=>b.id==='b2'?{...b,text:'Accuracy'}:b))
+  assert.equal(changedColumn.regions.length, 2)
+})
+
+test('a printed table rule stays out of the next plot even when the renderer grows its crop', () => {
+  const blocks = [
+    caption('table-label','Table 1: Scores by dataset.',[.15,.08,.82,.105]),
+    caption('figure-label','Figure 2: Runtime by sample size.',[.14,.465,.84,.490]),
+  ]
+  const table = {kind:'table',bbox:[.18,.125,.81,.295],captionId:'table-label'}
+  const fig = figure('plot',[.15,.308,.83,.45],'figure-label')
+  const ink = raster([[180,125,810,270],[180,294,810,295],[150,307,830,309],[151,323,826,450]])
+  const verified = verifyCaptions(blocks,[table,fig],ink)
+  assert.equal(verified.error,undefined)
+  const page = {n:1,width:600,height:800,sourceBlocks:blocks}
+  const asset = applyVisionLayout({pages:[page]},{pages:[{...verified,n:1}]}).content.pages[0].blocks.find(b=>b.structure==='figure')
+  const [top,bottom] = asset.cropYBounds
+  assert.ok(top > .295 && top < .307 && bottom > .450 && bottom < .465)
+  const draws = []
+  const previous = globalThis.document
+  try {
+    // Force ink on every border at every attempt, so all four growth steps run.
+    globalThis.document = {createElement:() => ({getContext:() => ({
+      fillRect(){}, drawImage(_page,x,y,w,h){draws.push({y,h})},
+      getImageData(_x,_y,w,h){return {data:new Uint8ClampedArray(w*h*4)}},
+    })})}
+    cropRegionCanvas({width:size,height:size},asset.cropRect,{...asset,masks:[]})
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+  assert.ok(draws.length > 1)
+  for (const {y,h} of draws) {
+    assert.ok(y >= Math.floor(top*size) && y+h <= Math.ceil(bottom*size))
+    assert.ok(y <= 307 && y+h >= 450,'retain the plot’s own top rule and its last row')
+  }
+})
 
 test('both subtitles below stacked tables keep their own table, in either detector order', () => {
   const blocks = [

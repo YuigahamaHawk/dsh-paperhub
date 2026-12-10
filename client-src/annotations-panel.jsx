@@ -185,21 +185,7 @@ export function AnnotationsPanel({ tab }) {
     setDraft('')
   }
 
-  const exportNotes = () => {
-    try {
-      if (typeof reader.openExportMenu === 'function') {
-        reader.openExportMenu('notes')
-        return
-      }
-      if (typeof app?.actions?.exportDoc === 'function') {
-        app.actions.exportDoc('notes')
-        return
-      }
-      if (toast !== null) toast(translate(t, 'common.export', 'Export'), 'info')
-    } catch {
-      /* export unavailable */
-    }
-  }
+  const exportNotes = () => app.actions.exportDoc('notes')
 
   const renderMeta = (annotation, withEdit) => {
     const time = timeOf(annotation)

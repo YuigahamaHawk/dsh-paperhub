@@ -236,7 +236,7 @@ Teammates add only their own files:
      onSelect(args: { text, blockId, page?, rect } | null),
      askAbout(text, opts?), jumpTo(target), registerBlockEl(blockId, el|null),
      search(query): Promise<SearchHit[]>, searchQuery, setSearchQuery,
-     scrollToBlock(blockId), moveBy(dir: 1|-1), openExportMenu(), openAi(), toggleLeftPanel(), toggleAiPanel() }`
+     scrollToBlock(blockId), moveBy(dir: 1|-1), openAi(), toggleLeftPanel(), toggleAiPanel() }`
 - Translation is a service object created by `App` (`createTranslationService({api, settings, docId})`) and passed to `ReaderShell` via prop; `translate.jsx` (teammate D) implements it: `createTranslationService`, `TranslateBar`, `TranslationSettings` and the paragraph translation renderer.
 - `client-src/ui.jsx` exports: `Button`, `IconButton`, `Input`, `Textarea`, `Select`, `Switch`, `Slider`,
   `Modal({open,onClose,title,children,footer,width})`, `Drawer`, `Tabs({tabs,value,onChange})`,

@@ -78,7 +78,7 @@ export function notesToMarkdown({ doc, annotations = [], aux = {} }) {
       for (const ann of list) {
         lines.push(`- ${String(ann.text ?? '').trim()}`)
         if (typeof ann.note === 'string' && ann.note.trim() !== '') lines.push(`  - 批注：${ann.note.trim()}`)
-        if (ann.target?.kind === 'pdf' && typeof ann.target.page === 'number') lines.push(`  - 位置：第 ${ann.target.page + 1} 页`)
+        if (ann.target?.kind === 'pdf' && Number.isInteger(ann.target.page) && ann.target.page > 0) lines.push(`  - 位置：第 ${ann.target.page} 页`)
       }
       lines.push('')
     }
@@ -116,15 +116,15 @@ export async function exportOriginal({ api, doc }) {
 }
 
 /** Export every document's notes into one Markdown file. */
-export async function exportAllNotes({ api, docs, t }) {
+export async function exportAllNotes({ docs, t, readAnnotations, readAux }) {
   const sections = []
   for (const doc of docs ?? []) {
     try {
-      const [{ annotations }, { aux }] = await Promise.all([api.rpc('annotations.list', { id: doc.id }), api.rpc('aux.get', { id: doc.id })])
+      const [annotations, aux] = await Promise.all([readAnnotations(doc.id), readAux(doc.id)])
       if ((annotations?.length ?? 0) === 0 && (aux?.summary ?? '') === '') continue
       sections.push(notesToMarkdown({ doc, annotations: annotations ?? [], aux: aux ?? {} }))
-    } catch {
-      /* skip unreadable document */
+    } catch (error) {
+      throw new Error(t('settings.data.exportAll.failed', 'Could not read “{title}”: {message}', { title: doc.title, message: error.message }))
     }
   }
   const markdown = `# 阅读器 · 全部读书笔记\n\n生成时间：${new Date().toLocaleString()}\n\n${sections.join('\n\n---\n\n') || '_还没有任何笔记或 AI 摘要。_'}\n`

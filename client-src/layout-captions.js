@@ -21,6 +21,72 @@ const isNumberedReference = text => startsWithLabel(text) && !labelOf(text)
 const groupText = (group, byId) => group.ids.map(id => byId.get(id)?.text ?? '').join(' ').trim()
 const groupBox = (group, byId) => envelope(group.ids.map(id => byId.get(id)).filter(Boolean).map(blockBox).filter(Boolean))
 
+function tableHeaderRows(region, byId) {
+  const cells = (region.candidateIds ?? []).map(id => byId.get(id)).filter(Boolean)
+    .map(block => ({ text:String(block.text ?? '').normalize('NFKC').trim(), box:blockBox(block) }))
+    .filter(cell => cell.text && cell.box)
+    .sort((a,b) => a.box[1] - b.box[1] || a.box[0] - b.box[0])
+  const rows = []
+  for (const cell of cells) {
+    const last = rows.at(-1)?.[0]?.box
+    if (!last || cell.box[1] - last[1] > .45 * (last[3] - last[1])) {
+      if (rows.length === 2) break
+      rows.push([])
+    }
+    rows.at(-1).push(cell)
+  }
+  return rows.map(row => row.sort((a,b) => a.box[0] - b.box[0]))
+}
+
+// A detector can split a numbered table at an internal full-width group
+// heading. Require a matching group heading inside the first part AND the
+// same individually positioned column headers before absorbing the second.
+function reuniteTableSections(answer, source, byId) {
+  const tables = answer.regions.filter(r => r.kind === 'table' && r.renderAs !== 'text' && validBox(r.bbox))
+  if (tables.length < 2) return answer
+  const labels = new Map((answer.textBlocks ?? []).filter(g => g.kind === 'caption').flatMap(g => g.ids.map(id => [id,g])))
+  const stem = text => /^(.*\p{L}.*?)[\s#._(-]+(?:\d+|[A-Z])\)?$/u.exec(text)?.[1]?.toLowerCase()
+  const changes = new Map(), absorbed = new Set()
+  for (const part of tables.sort((a,b) => a.bbox[1] - b.bbox[1])) {
+    const group = labels.get(part.captionId)
+    if (!group || group.ids.length !== 1 || part.number) continue
+    const name = groupText(group,byId), key = stem(name), label = groupBox(group,byId)
+    if (!key || !label || startsWithLabel(name)) continue
+    const [columns] = tableHeaderRows(part,byId)
+    if (!columns || columns.length < 3 || columns.filter(cell => /\p{L}/u.test(cell.text)).length < 2) continue
+    const candidates = tables.filter(other => {
+      const head = changes.get(other) ?? other
+      const caption = labels.get(head.captionId)
+      if (other === part || !caption || labelOf(groupText(caption,byId))?.kind !== 'table') return false
+      const a = head.bbox, b = part.bbox, height = label[3] - label[1]
+      if (Math.abs(a[0]-b[0]) > .018 || Math.abs(a[2]-b[2]) > .018 ||
+          b[1] < a[3] - .003 || b[1] - a[3] > height * 2.5 + .005 ||
+          label[1] < a[3] - .006 || label[3] > b[1] + .006) return false
+      const [names, headers] = tableHeaderRows(head,byId), first = names?.[0]
+      if (names?.length !== 1 || stem(first.text) !== key || first.text === name ||
+          Math.abs((first.box[0]+first.box[2]-label[0]-label[2])/2) > .025 ||
+          headers?.length !== columns.length || !headers.every((cell,i) =>
+            cell.text === columns[i].text && Math.abs(cell.box[0]-columns[i].box[0]) <= .015)) return false
+      const allowed = new Set([...head.candidateIds,...part.candidateIds,...group.ids])
+      return !source.some(block => {
+        if (allowed.has(block.id) || !block.text?.trim()) return false
+        const box = blockBox(block)
+        return box && (box[1]+box[3])/2 > a[3] && (box[1]+box[3])/2 < b[1] && overlap(a[0],a[2],box[0],box[2]) > 0
+      }) && !answer.regions.some(r => r !== other && r !== part && validBox(r.bbox) &&
+        (r.bbox[1]+r.bbox[3])/2 > a[3] && (r.bbox[1]+r.bbox[3])/2 < b[1] && overlap(a[0],a[2],r.bbox[0],r.bbox[2]) > 0)
+    })
+    if (candidates.length !== 1) continue
+    const owner = candidates[0], head = changes.get(owner) ?? owner
+    changes.set(owner,{...head,bbox:envelope([head.bbox,label,part.bbox]),candidateIds:[...new Set([...head.candidateIds,...group.ids,...part.candidateIds])]})
+    changes.set(part,null)
+    absorbed.add(part.captionId)
+  }
+  if (!changes.size) return answer
+  return {...answer,regions:answer.regions.flatMap(r => changes.has(r) ? changes.get(r) ?? [] : r),
+    textBlocks:answer.textBlocks.filter(g => !g.ids.every(id => absorbed.has(id))),
+    captionFixes:answer.captionFixes?.filter(fix => !absorbed.has(fix.id))}
+}
+
 function splitCaptionGroups(groups, blocks) {
   return groups.flatMap(group => {
     if (group.kind !== 'caption') return [group]
@@ -230,7 +296,7 @@ function mergePanels(panels, caption, captions, answer, source) {
     const box = blockBox(block)
     if (box && intersection(bbox, box) > .2 * area(box) && (block.text?.length ?? 0) > 16) return null
   }
-  return { ...panels[0], bbox, clipBox: undefined, candidateIds: [...owned] }
+  return { ...panels[0], bbox, clipBox: undefined, cropYBounds: undefined, candidateIds: [...owned] }
 }
 
 function neighboringPanels(a, b) {
@@ -321,6 +387,7 @@ export function constrainMediaCaptions(page, answer, ink, linkedTables = new Map
       ? { ...group, kind: 'paragraph', captionKind: undefined } : group),
     captionFixes: (answer.captionFixes ?? []).map(fix => referenceIds.has(fix.id) ? { ...fix, kind: 'paragraph' } : fix),
   }
+  answer = reuniteTableSections(answer, source, byId)
   const captions = readCaptions(source, answer)
   const proposed = matchCaptions(answer.regions, captions, answer, source)
   // Discard unsupported associations while keeping the visual proposals.
@@ -335,6 +402,35 @@ export function constrainMediaCaptions(page, answer, ink, linkedTables = new Map
 
 // Page pixels have already served their purpose. If a continuation needs an
 // adjacent page we can repeat this step from source IDs and verified boxes.
+function figureLegendLabels(checked, captions, verified, source) {
+  const byId = new Map(source.map(block => [block.id, block]))
+  const candidates = new Map(), absorbed = new Map()
+  for (const caption of captions) {
+    const box = caption.bbox
+    if (caption.label || caption.kind !== 'figure' || !box || caption.ids.length !== 1 ||
+        caption.group?.ids.length !== 1) continue
+    const text = byId.get(caption.ids[0])?.text?.trim() ?? ''
+    if (!text || text.length > 60 || /[.!?。！？]$/u.test(text)) continue
+    const owners = checked.regions.filter(r => isMedia(r) && validBox(r.bbox) && intersection(box, r.bbox) >= .995 * area(box))
+    const region = owners[0]
+    if (owners.length !== 1 || !region.clipBox || !isFigure(region) || !verified.get(region)?.label) continue
+    if (!candidates.has(region)) candidates.set(region, [])
+    candidates.get(region).push(caption)
+  }
+  for (const [region, labels] of candidates) {
+    // A legend needs independent labels sharing a row. A stacked label also
+    // needs a shared column edge and a small line gap to that confirmed row.
+    const row = labels.filter(({ bbox: a }) => labels.some(({ bbox: b }) => a !== b &&
+      overlap(a[1], a[3], b[1], b[3]) >= .6 * Math.min(a[3]-a[1], b[3]-b[1]) &&
+      (a[2] < b[0] || b[2] < a[0])))
+    const aligned = labels.filter(({ bbox: a }) => row.some(({ bbox: b }) =>
+      a === b || Math.abs(a[0] - b[0]) <= .012 &&
+      Math.max(a[1]-b[3], b[1]-a[3]) <= .8 * Math.max(a[3]-a[1], b[3]-b[1])))
+    if (aligned.length) absorbed.set(region, aligned.flatMap(c => c.ids))
+  }
+  return absorbed
+}
+
 export function pairCheckedMedia(page, checked, linkedTables) {
   const source = checked.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks ?? []
   const captions = readCaptions(source, checked)
@@ -351,13 +447,18 @@ export function pairCheckedMedia(page, checked, linkedTables) {
     if (!matches.has(caption)) matches.set(caption, [])
     matches.get(caption).push(region)
   }
-  const missing = captions.find(caption => caption.explicit && ['figure', 'table'].includes(caption.kind) && !matches.has(caption))
+  const unmatched = captions.filter(caption => caption.explicit && ['figure', 'table'].includes(caption.kind) && !matches.has(caption))
+  const legends = unmatched.length ? figureLegendLabels(checked, unmatched, verified, source) : new Map()
+  const legendIds = new Set([...legends.values()].flat())
+  const missing = unmatched.find(caption => !legendIds.has(caption.ids[0]))
   if (missing) return { ...checked, error: `Cannot verify the ${missing.kind} for its caption${missing.label ? ' ' + missing.label.number : ''}`, original: true }
 
   for (const [caption, panels] of matches) {
     const region = mergePanels(panels, caption, captions, checked, source)
     if (!region) return { ...checked, error: 'Several visual regions compete for one caption', original: true }
-    paired.set(panels[0], { ...region, captionId: caption.ids[0], number: caption.label?.number ?? region.number })
+    const extra = panels.flatMap(panel => legends.get(panel) ?? [])
+    paired.set(panels[0], { ...region, ...(extra.length ? {candidateIds:[...new Set([...(region.candidateIds ?? []), ...extra])]} : {}),
+      captionId: caption.ids[0], number: caption.label?.number ?? region.number })
     for (const panel of panels.slice(1)) paired.set(panel, null)
   }
   if (!paired.size) return { ...checked, mediaContract: true }
@@ -374,6 +475,7 @@ export function pairCheckedMedia(page, checked, linkedTables) {
   const positions = new Map(source.map(({ id }, index) => [id, index]))
   const ungrouped = [...matches.keys()].filter(caption => !caption.group).sort((a, b) => positions.get(a.ids[0]) - positions.get(b.ids[0]))
   for (const group of checked.textBlocks ?? []) {
+    if (group.ids.every(id => legendIds.has(id))) continue
     const first = positions.get(group.ids[0])
     while (ungrouped.length && positions.get(ungrouped[0].ids[0]) < first) place(ungrouped.shift())
     if (group.ids.every(id => !owner.has(id))) {
@@ -397,7 +499,7 @@ export function pairCheckedMedia(page, checked, linkedTables) {
     mediaContract: true,
     textBlocks: groups,
     paragraphs: (checked.paragraphs ?? []).map(ids => ids.filter(id => !owner.has(id))).filter(ids => ids.length),
-    captionFixes: (checked.captionFixes ?? []).filter(({ id }) => !owner.has(id)),
+    captionFixes: (checked.captionFixes ?? []).filter(({ id }) => !owner.has(id) && !legendIds.has(id)),
     regions: checked.regions.map(region => paired.has(region) ? paired.get(region) : region).filter(Boolean)
       .map(region => ({ ...region, candidateIds: (region.candidateIds ?? []).filter(id => !owner.has(id)) })),
   }

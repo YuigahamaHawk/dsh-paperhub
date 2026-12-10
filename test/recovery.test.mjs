@@ -3,10 +3,32 @@ import assert from 'node:assert/strict'
 import {createApi} from '../client-src/api.js'
 import {createPendingSaves} from '../shared/pending-saves.js'
 import {ReaderStore} from '../host/store.js'
+import {notesToMarkdown, exportAllNotes} from '../client-src/export.js'
 import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,dirname,resolve} from 'node:path'
 const ok=value=>new Response(JSON.stringify({ok:true,value}),{headers:{'content-type':'application/json'}})
+
+test('exported PDF notes use the same one-based page as the reader', () => {
+  const text = notesToMarkdown({ doc: { title: 'Paper' }, annotations: [
+    { text: 'First passage', target: { kind: 'pdf', page: 1 } },
+    { text: 'Later passage', target: { kind: 'pdf', page: 7 } },
+    { text: 'EPUB passage', target: { kind: 'epub', page: 5 } },
+  ] })
+  assert.deepEqual([...text.matchAll(/位置：第 (\d+) 页/g)].map(match => match[1]), ['1', '7'])
+})
+
+test('a failed note read identifies the paper and stops before producing an incomplete export', async () => {
+  await assert.rejects(exportAllNotes({
+    docs: [{ id: 'one', title: 'First' }, { id: 'two', title: 'Second' }],
+    t: (_key, _fallback, values) => `${values.title}: ${values.message}`,
+    readAnnotations: async id => {
+      if (id === 'two') throw new Error('temporary read failure')
+      return [{ text: 'First passage' }]
+    },
+    readAux: async () => ({}),
+  }), /Second: temporary read failure/)
+})
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 
 test('a transient read failure reconnects once without replaying a mutation/model request',async()=>{

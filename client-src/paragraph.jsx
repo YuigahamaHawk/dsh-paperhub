@@ -43,8 +43,9 @@ export function ParagraphBlock({ block, className }) {
   const displayMode = settings?.ai?.translate?.mode ?? 'bilingual'
   const expectedSource = mathRecord?.maths ? protectInlineMath(mathRecord) : block.text
   const translationText = entry?.status === 'done' && (!entry.source || entry.source === expectedSource) ? entry.text : ''
-  const replaceOriginal = translateEnabled && displayMode === 'replace' && translationText !== ''
-  const showTranslation = translateEnabled && displayMode !== 'replace'
+  const revealOriginalHit = reader.activeSearchHit?.blockId === blockId && !reader.activeSearchHit.translated
+  const replaceOriginal = translateEnabled && displayMode === 'replace' && translationText !== '' && !revealOriginalHit
+  const showTranslation = translateEnabled && !replaceOriginal
 
   const inlineHtml = typeof block.html === 'string' && block.html.trim() !== '' ? block.html : null
   const textNode = mathRecord?.maths ? h(InlineMathText, { segments: mathRecord.segments, sourceAnchors: true }) : block.text ?? ''
@@ -60,7 +61,8 @@ export function ParagraphBlock({ block, className }) {
     content = h(
       'div',
       { className: 'dr-block-heading' },
-      inlineHtml !== null ? h(Tag, { dangerouslySetInnerHTML: { __html: inlineHtml } }) : h(Tag, null, block.text ?? ''),
+      replaceOriginal ? h(Tag, { 'data-annotation-layer':'translation' }, h(InlineTranslation, { text:translationText, record:mathRecord })) :
+        inlineHtml !== null ? h(Tag, { dangerouslySetInnerHTML: { __html: inlineHtml } }) : h(Tag, null, block.text ?? ''),
     )
   } else if (replaceOriginal) {
     content = h('div', { className: 'dr-block-text dr-block-translation', 'data-annotation-layer':'translation' }, h(InlineTranslation, { text: translationText, record: mathRecord }))

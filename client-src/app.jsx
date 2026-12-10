@@ -937,9 +937,21 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
   // ----- export ---------------------------------------------------------------------
   const exportDoc = React.useCallback(
     async (kind, { translate, inlineEntries } = {}) => {
-      const { doc, content, annotations, aux } = stateRef.current
-      if (doc === null) return
+      const { doc, docs, content, annotations, aux } = stateRef.current
       try {
+        if (kind === 'all-notes') {
+          const count = await exportAllNotes({
+            docs, t,
+            readAnnotations: id => annotationSaves.peek(id) ?? api.rpc('annotations.list', { id }).then(result => result.annotations),
+            readAux: async id => {
+              await workspace.auxWrites.get(id)
+              return (await api.rpc('aux.get', { id })).aux
+            },
+          })
+          toast(t('settings.data.exportAll.done', 'All notes exported', { count }), 'success')
+          return
+        }
+        if (doc === null) return
         if (kind === 'notes') exportNotes({ doc, annotations, aux, t })
         else if (kind === 'summary') exportSummary({ doc, aux })
         else if (kind === 'text') {
@@ -947,17 +959,12 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
           exportText({ doc, content, translate, inlineEntries })
         }
         else if (kind === 'original') await exportOriginal({ api, doc })
-        else if (kind === 'all-notes') {
-          const count = await exportAllNotes({ api, docs: stateRef.current.docs, t })
-          toast(t('settings.data.exportAll.done', 'All notes exported', { count }), 'success')
-          return
-        }
         toast(t('toast.exported', 'File exported'), 'success')
       } catch (error) {
         toast(`${t('toast.error', 'Something went wrong')}: ${error.message}`, 'error')
       }
     },
-    [api, t, toast],
+    [annotationSaves, api, t, toast, workspace],
   )
 
   // ----- drag & drop import anywhere -------------------------------------------------

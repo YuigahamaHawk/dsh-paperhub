@@ -43,6 +43,21 @@ async function main() {
     return jsonOf(response)
   }
 
+  await test('an explicitly chosen placeholder title survives content saves and store reload', async () => {
+    const root=join(dir,'edited-title')
+    const isolated=new ReaderStore(root)
+    await isolated.init()
+    const original=join(root,'input.pdf')
+    await writeFile(original,'%PDF-1.4 title test')
+    const doc=await isolated.addDoc({name:'paper.pdf',format:'pdf',storedPath:original})
+    await isolated.updateDoc(doc.id,{title:'Untitled'})
+    const reopened=new ReaderStore(root)
+    await reopened.init()
+    await reopened.saveContent(doc.id,{kind:'pdf',pages:[],meta:{title:'An automatically extracted title'}})
+    assert.equal(reopened.getDoc(doc.id).title,'Untitled')
+    assert.equal(reopened.getDoc(doc.id).titleEdited,true)
+  })
+
   await test('default storage moves the complete legacy library once and preserves conflicting directories', async () => {
     const previous = process.env.DSH_HOME
     const home = join(dir, 'migration')

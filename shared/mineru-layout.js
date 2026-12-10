@@ -60,6 +60,49 @@ function semanticItems(page) {
   return result.filter(item=>rect(item.bbox)).map(item=>({...item,rect:rect(item.bbox),ids:[]}))
 }
 
+// MinerU sometimes skips a native line even though it has recognized the
+// material immediately above and below. Place it between those neighbors
+// only when both reading orders agree and every source line is in one column.
+function placeUnassignedText(groups, unknown, source, regions, firstParsedY) {
+  if (!unknown.length) return groups
+  const missing = new Set(unknown.map(b => b.id))
+  const owners = new Map(groups.flatMap((group, index) => group.ids.map(id => [id, index])))
+  const insertions = new Map(), leading = [], trailing = []
+  for (let i = 0; i < source.length; i++) {
+    if (!missing.has(source[i].id)) continue
+    const start = i
+    while (i + 1 < source.length && missing.has(source[i + 1].id)) i++
+    const lines = source.slice(start, i + 1)
+    const prev = source[start - 1], next = source[i + 1]
+    const a = owners.get(prev?.id), b = owners.get(next?.id)
+    let destination
+    if (a !== undefined && b === a + 1 && groups[a].ids.at(-1) === prev.id && groups[b].ids[0] === next.id &&
+        groups[a].kind !== 'artifact' && groups[b].kind !== 'artifact') {
+      const boxes = [prev, ...lines, next].map(rectOf)
+      const inOrder = boxes.every((box, n) => {
+        if (!box) return false
+        if (!n) return true
+        const last = boxes[n-1], dy = box.y + box.h / 2 - last.y - last.h / 2
+        return dy >= .003 && dy <= Math.max(last.h, box.h) * 3 + .01
+      })
+      const sameColumn = inOrder && Math.min(...boxes.map(r => r.x + r.w)) - Math.max(...boxes.map(r => r.x)) >
+        .35 * Math.min(...boxes.map(r => r.w))
+      // Geometry recovered from a table, figure or equation is never prose
+      // evidence, including when a small glyph escaped the parser box.
+      if (sameColumn && !regions.some(region => lines.some(line => near(rectOf(line), rect(region.bbox))))) {
+        if (!insertions.has(b)) insertions.set(b, [])
+        destination = insertions.get(b)
+      }
+    }
+    for (const line of lines) {
+      const box = rectOf(line)
+      const output = destination ?? (box && box.y + box.h <= firstParsedY ? leading : trailing)
+      output.push({ ids:[line.id], kind:'paragraph', unassigned:true })
+    }
+  }
+  return [...leading, ...groups.flatMap((g, n) => [...(insertions.get(n) ?? []), g]), ...trailing]
+}
+
 /** Map every immutable PDF run to one structural block, retaining its original ID/text. */
 export function mineruPageLayout(sourcePage, parsedPage) {
   const items=semanticItems(parsedPage)
@@ -139,17 +182,11 @@ export function mineruPageLayout(sourcePage, parsedPage) {
   // On a mixed page the parser may omit a native title while recognizing the scan below it.
   // Its original position is unambiguous if the whole line sits above every parsed region.
   const firstParsedY = supplements.length ? Math.min(...items.map(item => item.rect.y)) : -Infinity
-  const leading = []
-  for (const block of unknown) {
-    const box = rectOf(block)
-    const list = box && box.y + box.h <= firstParsedY ? leading : textBlocks
-    list.push({ids:[block.id],kind:'paragraph',unassigned:true})
-  }
-  textBlocks.unshift(...leading)
-  const owned=[...regions.flatMap(r=>r.candidateIds),...textBlocks.flatMap(g=>g.ids)]
+  const orderedText = placeUnassignedText(textBlocks, unknown, source, regions, firstParsedY)
+  const owned=[...regions.flatMap(r=>r.candidateIds),...orderedText.flatMap(g=>g.ids)]
   if(owned.length!==source.length||new Set(owned).size!==source.length)throw new Error('MinerU source ownership is incomplete or ambiguous')
   const ocr = fullScan || supplements.length > 0
-  return {n:sourcePage.n,regions,textBlocks,bodyTailSourceId,paragraphs:[],captionFixes:[],source:'mineru',sourceBlocks:ocr || previousMixed ? source : undefined,ocr,anchoredCharacters:totalChars-missingChars,sourceCharacters:totalChars}
+  return {n:sourcePage.n,regions,textBlocks:orderedText,bodyTailSourceId,paragraphs:[],captionFixes:[],source:'mineru',sourceBlocks:ocr || previousMixed ? source : undefined,ocr,anchoredCharacters:totalChars-missingChars,sourceCharacters:totalChars}
 }
 
 export function mineruLayout(content,middle,{cached=false,tier='standard'}={}) {

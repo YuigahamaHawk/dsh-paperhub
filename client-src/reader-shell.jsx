@@ -6,13 +6,14 @@ import React from 'react'
 import {MediaPanel, MediaPreview} from './media-browser.jsx'
 import {createMediaImages} from './media-images.js'
 import {buildMediaIndex, tableReadingOrder} from '../shared/media-index.js'
-import {findInBlocks} from '../shared/document-search.js'
+import {indexDocumentSearch, SEARCH_PAGE_SIZE} from '../shared/document-search.js'
 import { useApp, useReader, readerStyleVars, useInterfaceDark, ReaderContext } from './store.jsx'
 import { EpubContent } from './content-epub.jsx'
 import { PdfView } from './pdf-view.jsx'
 import { createTranslationService, TranslateBar } from './translate.jsx'
 import { translationEngineScope } from '../shared/translation-engines.js'
 import { outlineLevels, readingOutline } from './toc.js'
+import { savedPdfTitleCandidate } from './pdf-title.js'
 import { AiPanel } from './ai-panel.jsx'
 import { HighlightLayer, SelectionToolbar } from './annotations.jsx'
 import { AnnotationsPanel } from './annotations-panel.jsx'
@@ -20,7 +21,7 @@ import { Markdown } from './markdown.jsx'
 import { useInlineMath, inlineTranslationBlocks } from './inline-math.jsx'
 import { hasFailedVisualLayout } from './layout-pipeline.js'
 import { LayoutStatus } from './layout-status.jsx'
-import { sourceOffset, collectSourceSegments, resolveReadingAnchor, PDF_READING_LINE, visiblePdfPoint, pdfPointScrollTop, reflowBlockAtPdfPoint } from './source-anchors.js'
+import { sourceOffset, collectSourceSegments, searchHitRange, resolveReadingAnchor, PDF_READING_LINE, visiblePdfPoint, pdfPointScrollTop, reflowBlockAtPdfPoint } from './source-anchors.js'
 import { applyStructureRefinement } from './refine.js'
 import {
   Button,
@@ -40,6 +41,7 @@ import {
   IconArrowLeft,
   IconBook,
   IconChevronLeft,
+  IconChevronRight,
   IconClose,
   IconDownload,
   IconEdit,
@@ -69,6 +71,7 @@ const MAX_CONTEXT_CHARS = 48000
 /** Reader view. */
 export function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAnnotation, updateAnnotation, removeAnnotation, session }) {
   const { api, t, state, actions, diag } = useApp()
+  const titleCandidate = React.useMemo(() => savedPdfTitleCandidate(doc,content), [doc?.id,doc?.format,doc?.source,doc?.titleEdited,doc?.title,content])
   const settings = state.settings
   const translationRef = settings.ai.active?.translate
   const translationScope = translationEngineScope(translationRef?.providerId, settings.ai.translate)
@@ -112,7 +115,9 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const [searchQuery, setSearchQuery] = React.useState(session?.ui.searchQuery ?? '')
   const searchInputRef=React.useRef(null)
   const [searchFocus,setSearchFocus]=React.useState(0)
-  const [searchResults, setSearchResults] = React.useState([])
+  const [searchResults, setSearchResults] = React.useState(null)
+  const [selectedHit, setSelectedHit] = React.useState(session?.ui.selectedHit ?? null)
+  const [searchPage, setSearchPage] = React.useState(session?.ui.searchPage ?? 0)
   const [searching, setSearching] = React.useState(false)
   const [appearOpen, setAppearOpen] = React.useState(false)
   const [exportOpen, setExportOpen] = React.useState(false)
@@ -121,6 +126,12 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const [askRequest, setAskRequest] = React.useState(null)
   const [pageRequest, setPageRequest] = React.useState(null)
   const [reflowRequest,setReflowRequest]=React.useState(null)
+  const editSearch = value => {
+    setSearchQuery(value)
+    setSearchPage(0)
+    setSelectedHit(null)
+    setReflowRequest(current => current?.hit ? null : current)
+  }
   const [summaryGenerating, setSummaryGenerating] = React.useState(false)
   const [summaryError, setSummaryError] = React.useState(null)
   const summaryController=React.useRef(null)
@@ -266,8 +277,8 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   }, [translate])
 
   React.useLayoutEffect(() => {
-    if (session) Object.assign(session.ui, { mode, searchQuery, leftTab, leftOpen, aiOpen, askSource })
-  }, [session, mode, searchQuery, leftTab, leftOpen, aiOpen, askSource])
+    if (session) Object.assign(session.ui, { mode, searchQuery, searchPage, selectedHit, leftTab, leftOpen, aiOpen, askSource })
+  }, [session, mode, searchQuery, searchPage, selectedHit, leftTab, leftOpen, aiOpen, askSource])
   React.useEffect(()=>{
     const onFind=event=>{
       if(!(event.ctrlKey||event.metaKey)||event.altKey||event.shiftKey||String(event.key).toLowerCase()!=='f'||event.isComposing)return
@@ -284,7 +295,6 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     if (translate === null) return
     try {
       translate.setBlocks?.(translationBlocks)
-      translate.restoreCached?.().catch(()=>undefined)
     } catch {
       /* stale service */
     }
@@ -300,6 +310,11 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       /* service may be disposed */
     }
   }, [translate, settings.ai.targetLang, settings.ai.translate?.mode, translationRef?.providerId, translationRef?.model, translationScope])
+
+  // A manual reader may already have saved translations in the newly selected language or model.
+  React.useEffect(() => {
+    translate?.restoreCached?.().catch(() => undefined)
+  }, [translate, translationBlocks, settings.ai.targetLang, translationRef?.providerId, translationRef?.model, translationScope])
 
   const translateEnabled = React.useSyncExternalStore(
     React.useCallback((callback) => (translate?.subscribe ? translate.subscribe(callback) : () => undefined), [translate]),
@@ -349,11 +364,13 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       const element = getBlockEl(blockId)
       const root = scrollRootRef.current
       if (element === null || root === null) return false
-      const targetTop = Math.max(0,root.scrollTop+element.getBoundingClientRect().top-root.getBoundingClientRect().top-(options.offset??84))
+      const match = options.hit && searchHitRange(element, options.hit)
+      const rect = match?.getBoundingClientRect() ?? element.getBoundingClientRect()
+      const targetTop = Math.max(0,root.scrollTop+rect.top-root.getBoundingClientRect().top-(options.offset??84))
       if (Math.abs(root.scrollTop - targetTop) >= 1) {
         root.scrollTo({ top: targetTop, behavior: options.instant === true ? 'instant' : 'smooth' })
       }
-      if (options.highlight !== false) {
+      if (options.highlight !== false && !(match && globalThis.CSS?.highlights)) {
         element.classList.add('dr-flash')
         window.setTimeout(() => element.classList.remove('dr-flash'), 1300)
       }
@@ -365,9 +382,10 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const jumpTo = React.useCallback(
     (target) => {
       if (target === null || target === undefined) return
+      setSelectedHit(target.hit ?? null)
       if (typeof target.blockId === 'string' && target.blockId !== '') {
         setMode('reflow');setRestored(true)
-        setReflowRequest({blockId:target.blockId,offset:84,nonce:Date.now()})
+        setReflowRequest({blockId:target.blockId,hit:target.hit,offset:84,nonce:Date.now()})
         return
       }
       if (typeof target.page === 'number') {
@@ -378,6 +396,26 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     [scrollToBlock],
   )
 
+  const selectedPosition = React.useMemo(() => searchResults?.query === searchQuery.trim()
+    ? searchResults.positionOf(selectedHit) : -1, [searchResults,searchQuery,selectedHit])
+  const activeSearchHit = leftOpen && leftTab === 'search' && mode === 'reflow' && selectedPosition >= 0 ? selectedHit : null
+  React.useLayoutEffect(() => {
+    const registry = globalThis.CSS?.highlights
+    if (!activeSearchHit || !registry || !globalThis.Highlight) return
+    const highlight = new Highlight()
+    const paint = () => {
+      const range = searchHitRange(getBlockEl(activeSearchHit.blockId), activeSearchHit)
+      highlight.clear()
+      if (range) { highlight.add(range); registry.set('paperhub-search-match', highlight) }
+    }
+    const unsubscribe = onLayoutChange(paint)
+    paint()
+    return () => {
+      unsubscribe()
+      if (registry.get('paperhub-search-match') === highlight) registry.delete('paperhub-search-match')
+    }
+  }, [activeSearchHit, getBlockEl, onLayoutChange, translateEnabled, inlineMath.entries])
+
   const highlightedRequest = React.useRef(null)
   React.useLayoutEffect(() => {
     if (!reflowRequest) return
@@ -385,7 +423,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     const align = () => {
       if (stopped) return
       const highlight = reflowRequest.highlight !== false && highlightedRequest.current !== reflowRequest
-      if (scrollToBlock(reflowRequest.blockId, { instant: true, offset: reflowRequest.offset ?? 84, highlight }) && highlight) {
+      if (scrollToBlock(reflowRequest.blockId, { instant: true, offset: reflowRequest.offset ?? 84, hit:reflowRequest.hit, highlight }) && highlight) {
         highlightedRequest.current = reflowRequest
       }
     }
@@ -596,17 +634,17 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const runSearch = React.useCallback(async (query) => {
     const needle = String(query ?? '').trim()
     if (needle === '') {
-      setSearchResults([])
+      setSearchResults(null)
       return
     }
     setSearching(true)
     try {
-      const results=findInBlocks(blocks,needle,{entries:translate?.entries,translated:translateEnabled})
+      const results=indexDocumentSearch(blocks,needle,{entries:translate?.entries,translated:translateEnabled,inlineEntries:inlineMath.entries})
       setSearchResults(results)
     } finally {
       setSearching(false)
     }
-  }, [blocks,translate,translateEnabled])
+  }, [blocks,translate,translateEnabled,inlineMath.entries])
 
   const searchDebounced = React.useMemo(() => debounce((value) => runSearch(value), 220), [runSearch])
   React.useEffect(() => {
@@ -944,7 +982,6 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     [actions, leftOpen],
   )
 
-  const openExportMenu = React.useCallback(() => setExportOpen(true), [])
 
   // ----- keyboard shortcuts ----------------------------------------------------------
   React.useEffect(() => {
@@ -1023,12 +1060,12 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       scrollRoot,
       contentRoot,
       search: runSearch,
+      activeSearchHit,
       searchQuery,
       setSearchQuery,
       searchResults,
       searching,
       openAi,
-      openExportMenu,
       toggleLeftPanel,
       toggleAiPanel,
       buildContext,
@@ -1066,7 +1103,6 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       moveBy,
       onLayoutChange,
       openAi,
-      openExportMenu,
       pageRequest,
       reflowRequest,
       percent,
@@ -1076,6 +1112,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       scrollRoot,
       scrollToBlock,
       searchQuery,
+      activeSearchHit,
       searchResults,
       searching,
       selection,
@@ -1297,6 +1334,11 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
               h(MenuItem, { icon: h(IconSpark, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('summary') } }, t('reader.export.summary', 'Export AI summary (.md)')),
               h(MenuItem, { icon: h(IconBook, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('text', { translate, inlineEntries: inlineMath.entries }) } }, t('reader.export.text', 'Export document text (.md)')),
               h(MenuItem, { icon: h(IconDownload, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('original') } }, t('reader.export.original', 'Download original file')),
+              titleCandidate && h(MenuItem, { icon:h(IconBook,{size:14}), onClick:async () => {
+                setExportOpen(false)
+                if (!await actions.saveDocPatch({title:titleCandidate})) actions.toast(t('reader.titleSaveError','Could not save the title.'),'error')
+              } }, h('span',{style:{minWidth:0},title:titleCandidate},t('reader.adoptTitle','Use printed title'),
+                h('small',{style:{display:'block',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},titleCandidate))),
               doc?.format === 'pdf'
                 ? h(MenuItem, { icon: h(IconSpark, { size: 14 }), disabled: !!inlineMath.batch, onClick: () => { setExportOpen(false); actions.rerunVisionLayout?.() } }, t('reader.visualRun', 'Rebuild AI visual layout (bypass layout cache)'))
                 : null,
@@ -1335,7 +1377,9 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
                     : leftTab === 'media' ? h(MediaPanel)
                     : leftTab === 'focus' || leftTab === 'highlights'
                       ? h(AnnotationsPanel, { tab: leftTab })
-                      : h(SearchPanel, { t, query: searchQuery, setQuery: setSearchQuery, results: searchResults, searching, onJump: (blockId) => jumpTo({ blockId }), toc, blocks, inputRef:searchInputRef }),
+                      : h(SearchPanel, { t, query: searchQuery, setQuery: editSearch, results: searchResults, searching, selected:selectedPosition, searchPage,
+                          onPage: page => {setSearchPage(page); setSelectedHit(null); setReflowRequest(current => current?.hit ? null : current)},
+                          onJump: hit => jumpTo({ blockId:hit.blockId, hit }), toc, blocks, media, inputRef:searchInputRef }),
                 ),
               ),
               h('div', {
@@ -1526,57 +1570,78 @@ function TocPanel({ toc, format, activeSection, onJump, t }) {
 }
 
 /** Full-text search panel. */
-function SearchPanel({ t, query, setQuery, results, searching, onJump, toc, blocks, inputRef }) {
-  const [selected,setSelected]=React.useState(-1)
-  React.useEffect(()=>setSelected(-1),[query])
+function SearchPanel({ t, query, setQuery, results, searching, selected, searchPage, onPage, onJump, toc, blocks, media, inputRef }) {
+  const index = results?.query === query.trim() ? results : null
+  const total = index?.total ?? 0
+  const lastPage = Math.max(0,Math.ceil(total / SEARCH_PAGE_SIZE) - 1)
+  const page = selected >= 0 ? Math.floor(selected / SEARCH_PAGE_SIZE) : Math.min(searchPage,lastPage)
+  const first = page * SEARCH_PAGE_SIZE
+  const hits = React.useMemo(() => index?.slice(first) ?? [], [index, first])
+  const headerRef = React.useRef(null), currentRef = React.useRef(null)
+  React.useLayoutEffect(() => {
+    const panel = headerRef.current?.closest('.dr-leftpanel-body')
+    if (!panel) return
+    const row = currentRef.current
+    if (!row) { panel.scrollTop = 0; return }
+    const rect = row.getBoundingClientRect(), top = headerRef.current.getBoundingClientRect().bottom
+    const bottom = panel.getBoundingClientRect().bottom
+    if (rect.top < top) panel.scrollTop += rect.top - top
+    else if (rect.bottom > bottom) panel.scrollTop += rect.bottom - bottom
+  }, [selected,first,query])
+  const navigate = event => {
+    if (event.key !== 'Enter' || event.isComposing || !total) return
+    event.preventDefault()
+    const next = selected < 0
+      ? (event.shiftKey ? (first - 1 + total) % total : first)
+      : (selected + (event.shiftKey ? -1 : 1) + total) % total
+    onJump(hits[next-first] ?? index.slice(next,1)[0])
+  }
   const blockLabels = React.useMemo(() => {
+    const headings = new Map(toc.map(entry => [entry.blockId,entry.title]))
     const labels = new Map()
-    for (const entry of toc) {
-      if (typeof entry.blockId !== 'string') continue
-      labels.set(entry.blockId, entry.title)
+    let heading = ''
+    for (const block of blocks) {
+      if (headings.has(block.id)) heading = headings.get(block.id)
+      labels.set(block.id, heading)
     }
     return labels
-  }, [toc])
-  const labelFor = React.useCallback(
-    (blockId) => {
-      if (blockLabels.has(blockId)) return blockLabels.get(blockId)
-      const index = blocks.findIndex((block) => block.id === blockId)
-      if (index >= 0) {
-        for (let cursor = index; cursor >= 0; cursor--) {
-          const found = blockLabels.get(blocks[cursor]?.id)
-          if (found !== undefined) return found
-        }
-      }
-      return ''
-    },
-    [blockLabels, blocks],
-  )
+  }, [toc,blocks])
+  const mediaLabels = React.useMemo(() => new Map(media.map(entry => [
+    entry.id, [t(`media.${entry.kind}`,entry.kind), entry.number].filter(Boolean).join(' '),
+  ])), [media,t])
   return h(
     'div',
     { style: { padding: '4px 4px' } },
-    h(Input, {
+    h('div',{className:'dr-search-tools',ref:headerRef}, h(Input, {
       ref:inputRef,
       'aria-label':t('reader.search.placeholder','Search in document…'),
       value: query,
-      onKeyDown:event=>{if(event.key==='Enter'&&results.length){event.preventDefault();const next=selected<0?(event.shiftKey?results.length-1:0):(selected+(event.shiftKey?-1:1)+results.length)%results.length;setSelected(next);onJump(results[next].blockId)}},
+      onKeyDown:navigate,
       onChange: (event) => setQuery(event.target.value),
       placeholder: t('reader.search.placeholder', 'Search in document…'),
       leadIcon: h(IconSearch, { size: 14 }),
     }),
     h(
       'div',
-      { style: { fontSize: 11.5, color: 'var(--dr-paper-muted)', padding: '8px 4px 4px' } },
-      searching ? t('common.loading', 'Loading…') : query.trim() === '' ? '' : results.length === 0 ? t('reader.search.noResults', 'No matches') : results.length>=80?t('reader.search.limited','First 80 matches; narrow your search.'):t('reader.search.results', '{count} matches', { count: results.length }),
-    ),
+      { className:'dr-search-status' },
+      h('span', {role:'status'}, query.trim() === '' ? '' : searching || !index ? t('common.loading','Loading…')
+        : !total ? t('reader.search.noResults','No matches') : lastPage
+          ? t('reader.search.range','{start}–{end} of {count} matches',{start:first+1,end:first+hits.length,count:total})
+          : t('reader.search.results','{count} matches',{count:total})),
+      lastPage > 0 && h('div', null,
+        h(IconButton,{label:t('reader.search.previous','Previous results'),icon:h(IconChevronLeft,{size:14}),disabled:page===0,onClick:()=>onPage(page-1)}),
+        h(IconButton,{label:t('reader.search.next','Next results'),icon:h(IconChevronRight,{size:14}),disabled:page===lastPage,onClick:()=>onPage(page+1)})),
+    )),
     h(
       'div',
       null,
-      results.map((result, index) =>
+      hits.map((result, index) =>
         h(
           'button',
-          { key: `${result.blockId}-${index}`, type: 'button', className: 'dr-search-hit', 'aria-current':selected===index?'true':undefined, onClick: () => {setSelected(index);onJump(result.blockId)} },
+          { key: `${result.blockId}-${first+index}`, type: 'button', className: 'dr-search-hit', ref:selected===first+index?currentRef:undefined,
+            'aria-current':selected===first+index?'true':undefined, onClick: () => onJump(result) },
           h('span', null, result.before, h('mark', null, result.match), result.after),
-          h('span', { className: 'dr-search-hit-meta' }, (result.translated?t('reader.search.translation','Translation')+' · ':'')+(labelFor(result.blockId) || (result.page !== undefined ? `p.${result.page}` : ''))),
+          h('span', { className: 'dr-search-hit-meta' }, [result.translated && t('reader.search.translation','Translation'), mediaLabels.get(result.blockId), result.page && `p.${result.page}`, blockLabels.get(result.blockId)].filter(Boolean).join(' · ')),
         ),
       ),
     ),

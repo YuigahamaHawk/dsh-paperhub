@@ -188,3 +188,20 @@ test('reading saved translations never calls a model or writes a cache; invalid 
  const before=cache.size,result=await gateway.getCachedTranslations({texts:[good,bad,'Missing source.']})
  assert.deepEqual(result.translations,['总数为44。',null,null]);assert.equal(cache.size,before)
 })
+
+test('cache inspection bounds simultaneous file reads and preserves duplicate and empty positions', async () => {
+  const { gateway } = fixture()
+  let pending = 0, peak = 0, reads = 0
+  gateway.store.getCachedTranslation = async key => {
+    reads++
+    peak = Math.max(peak, ++pending)
+    await new Promise(resolve => setImmediate(resolve))
+    pending--
+    return key.endsWith('|Abstract') ? '摘要' : null
+  }
+  const others = Array.from({ length: 120 }, (_, i) => 'Paper section ' + i)
+  const { translations } = await gateway.getCachedTranslations({ texts: ['Abstract', ...others, '', 'Abstract'] })
+  assert.deepEqual(translations, ['摘要', ...others.map(() => null), '', '摘要'])
+  assert.equal(reads, 121)
+  assert.ok(peak <= 32)
+})

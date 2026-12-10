@@ -579,11 +579,17 @@ export class AiGateway {
     const route=this.resolveFor('translate',ref),settings=this.store.getSettings()
     const lang=targetLang||settings.ai.targetLang
     const list=(Array.isArray(texts)?texts:[]).slice(0,5000).map(text=>typeof text==='string'?text:'')
-    const translations=await Promise.all(list.map(async text=>{
-      if(!text.trim())return ''
-      const value=await this.store.getCachedTranslation(translationCacheKey(route,lang,text))
-      return value!==null&&translationIssue(text,value,lang)===null?value:null
-    }))
+    const uniqueTexts = [...new Set(list.filter(text => text.trim()))]
+    const saved = new Map()
+    // Each lookup opens a separate file. Long papers can contain thousands of blocks.
+    const batchSize = 32
+    for (let start = 0; start < uniqueTexts.length; start += batchSize) {
+      await Promise.all(uniqueTexts.slice(start, start + batchSize).map(async text => {
+        const value = await this.store.getCachedTranslation(translationCacheKey(route, lang, text))
+        saved.set(text, value !== null && translationIssue(text, value, lang) === null ? value : null)
+      }))
+    }
+    const translations = list.map(text => text.trim() ? saved.get(text) : '')
     return {translations,model:route.label}
   }
 

@@ -1,6 +1,6 @@
 // Formula visuals are atomic source spans. Existing annotation offsets stay in the
 // unchanged extraction text, rather than MathML's DOM text or toolbar labels.
-const EXCLUDE = '.dr-block-translation,.dr-highlight-layer,.dr-inline-tools'
+const EXCLUDE = '.dr-block-translation,[data-annotation-layer="translation"],.dr-highlight-layer,.dr-inline-tools'
 
 /** Resolve a saved reflow position against the current blocks, including revised PDF layouts. */
 export function resolveReadingAnchor(blocks, ui, progress) {
@@ -85,6 +85,25 @@ export function collectSourceSegments(root) {
   return { segments, text }
 }
 
+// A parser can insert spaces between the glyphs in an inline formula. Accept
+// a unique quote only if every changed gap belongs to an actual formula span.
+export function matchMathSpacing(text, quote, segments) {
+  const formulas = segments.filter(segment => segment.element)
+  if (!formulas.length) return null
+  const offsets = value => Array.from(value.matchAll(/\S/g), match => match.index)
+  const actual = offsets(text), wanted = offsets(quote)
+  if (!wanted.length) return null
+  const haystack = text.replace(/\s/g, ''), needle = quote.replace(/\s/g, '')
+  const at = haystack.indexOf(needle)
+  if (at < 0 || haystack.indexOf(needle, at + 1) >= 0) return null
+  for (let i = 1; i < wanted.length; i++) {
+    const previous = actual[at + i - 1], current = actual[at + i]
+    if ((current > previous + 1) === (wanted[i] > wanted[i - 1] + 1)) continue
+    if (!formulas.some(span => previous >= span.start && current < span.end)) return null
+  }
+  return { start:actual[at], length:actual[at + wanted.length - 1] + 1 - actual[at] }
+}
+
 export function sourcePoint(segments, offset, edge = 'start') {
   const segment = segments.find(s => offset >= s.start && (offset < s.end || offset === s.end && edge === 'end')) ?? segments.at(-1)
   if (!segment) return null
@@ -92,6 +111,33 @@ export function sourcePoint(segments, offset, edge = 'start') {
   const element = segment.element, parent = element.parentNode
   const index = [...parent.childNodes].indexOf(element)
   return { node: parent, offset: index + (offset >= segment.end || edge === 'end' && offset > segment.start ? 1 : 0) }
+}
+
+/** Resolve a search hit against the visible original/translated layer without disturbing selections. */
+export function searchHitRange(blockElement, hit) {
+  if (!blockElement || !hit?.match || blockElement.hasAttribute('data-region')) return null
+  const root = hit.translated ? blockElement.querySelector('[data-annotation-layer="translation"]') : blockElement
+  if (!root) return null
+  const { segments, text } = collectSourceSegments(root)
+  let at = hit.start
+  if (text.slice(at, at + hit.match.length) !== hit.match) {
+    // EPUB markup can use different whitespace to its text index. Move only
+    // to an occurrence we can identify, never to the first repeated word.
+    let active = -1
+    for (let i = text.indexOf(hit.match); i >= 0; i = text.indexOf(hit.match, i + hit.match.length)) {
+      if (!text.endsWith(hit.before, i) || !text.startsWith(hit.after, i + hit.match.length)) continue
+      if (active >= 0) return null
+      active = i
+    }
+    if (active < 0) return null
+    at = active
+  }
+  const start = sourcePoint(segments, at), end = sourcePoint(segments, at + hit.match.length, 'end')
+  if (!start || !end) return null
+  const range = root.ownerDocument.createRange()
+  range.setStart(start.node, start.offset)
+  range.setEnd(end.node, end.offset)
+  return range
 }
 
 export function sourceOffset(root, container, offset, edge = 'start') {

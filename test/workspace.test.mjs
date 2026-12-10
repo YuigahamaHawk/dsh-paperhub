@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {normalizeTabs,closeTab,moveTab} from '../shared/reader-tabs.js'
 import {zipStored} from '../shared/zip-writer.js'
 import {sanitizeMathElement} from '../shared/mathml.js'
-import {findInBlocks} from '../shared/document-search.js'
+import {findInBlocks,indexDocumentSearch} from '../shared/document-search.js'
 import {shellRenderHealth} from '../shared/render-health.js'
-import {resolveReadingAnchor, reflowBlockAtPdfPoint, pdfPointScrollTop, visiblePdfPoint} from '../client-src/source-anchors.js'
+import {matchMathSpacing,resolveReadingAnchor, reflowBlockAtPdfPoint, pdfPointScrollTop, visiblePdfPoint} from '../client-src/source-anchors.js'
 
 test('saved tabs discard duplicates, missing documents and invalid ids and bound open sessions',()=>{
  assert.deepEqual(normalizeTabs(['a','b','a','missing',null],['a','b']),['a','b'])
@@ -81,6 +81,51 @@ test('document search includes completed Chinese translations and bounds large r
  assert.deepEqual(findInBlocks(blocks,'网络规模',{entries,translated:true}).map(hit=>[hit.blockId,hit.translated]),[['network',true]])
  assert.equal(findInBlocks(blocks,'DSHMATH',{entries,translated:true}).length,0)
  assert.equal(findInBlocks([{id:'many',text:'test '.repeat(200)}],'test').length,80)
+})
+
+test('search pages every match, including repeated words with different offsets in a block',()=>{
+ const blocks=[{id:'a',page:1,text:'İ [a] '.repeat(82)},{id:'b',page:2,text:'[A] '.repeat(81)}]
+ const results=indexDocumentSearch(blocks,'[a]')
+ assert.equal(results.total,163)
+ assert.deepEqual([results.slice(0).length,results.slice(80).length,results.slice(160).length],[80,80,3])
+ assert.deepEqual(results.slice(80,3).map(h=>[h.blockId,h.start,h.match]),[['a',482,'[a]'],['a',488,'[a]'],['b',0,'[A]']])
+ assert.deepEqual(results.slice(162,1),results.slice(160).slice(-1))
+ assert.deepEqual(results.slice(163),[])
+ assert.equal(indexDocumentSearch(blocks,' ').total,0)
+})
+
+test('search translated formulas at displayed offsets and skip translations of an older source',()=>{
+ const record={enabled:true,maths:1,source:'x + z ends',segments:[{type:'math',source:'x + z',latex:'x+z'},{type:'text',text:' ends'}]}
+ const blocks=[{id:'b',text:record.source}]
+ const entries=new Map([['b',{status:'done',source:'⟦DSHMATH_A⟧ ends',text:'值 ⟦DSHMATH_A⟧ 结束'}]])
+ const options={entries,translated:true,inlineEntries:{b:{record}}}
+ assert.deepEqual(indexDocumentSearch(blocks,'结束',options).slice(0,1).map(h=>[h.translated,h.start]),[[true,8]])
+ assert.equal(indexDocumentSearch(blocks,'DSHMATH',options).total,0)
+ entries.get('b').source='a previous equation'
+ assert.equal(indexDocumentSearch(blocks,'结束',options).total,0)
+})
+
+test('restored search selection follows its source when translations add earlier matches',()=>{
+ const blocks=[{id:'a',text:'graph'},{id:'b',text:'A graph in a graph.'}]
+ const query='graph', original=indexDocumentSearch(blocks,query)
+ const hit=original.slice(2,1)[0]
+ assert.equal(original.positionOf(hit),2)
+ const options={entries:new Map([['a',{status:'done',source:'graph',text:'graph graph'}]]),translated:true}
+ const bilingual=indexDocumentSearch(blocks,query,options)
+ assert.equal(bilingual.positionOf(hit),4)
+ assert.equal(bilingual.positionOf(bilingual.slice(1,1)[0]),1)
+ assert.equal(bilingual.positionOf({...hit,query:'unrelated'}),-1)
+ assert.equal(indexDocumentSearch([{id:'b',text:'A graph in a graph changes.'}],query).positionOf(hit),-1)
+})
+
+test('annotations survive math glyph spacing changes and refuse ambiguous or altered prose',()=>{
+ const prefix='Here, ', math='α k = 0 . 1 min ( k / 200 , 1 )', tail=' at iteration'
+ const text=prefix+math+tail, quote='Here, αk = 0.1 min(k/200, 1) at iteration'
+ const spans=[{element:{},start:prefix.length,end:prefix.length+math.length}]
+ assert.deepEqual(matchMathSpacing(text,quote,spans),{start:0,length:text.length})
+ assert.equal(matchMathSpacing(text+' '+text,quote,spans),null)
+ assert.equal(matchMathSpacing(text,quote.replace('iteration','itera tion'),spans),null)
+ assert.equal(matchMathSpacing(text,quote.replace('200','100'),spans),null)
 })
 
 test('startup recognizes the workspace tab header and list cards, and still rejects missing chrome',()=>{

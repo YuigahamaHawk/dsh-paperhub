@@ -102,6 +102,25 @@ test('chart bodies and chart captions form a figure without consuming the separa
  const parsed={blocks:[{type:'chart',index:0,bbox:[.09,.09,.82,.46],content:[{type:'chart_body',bbox:[.09,.09,.82,.41],content:'chart'},{type:'chart_caption',index:1,bbox:[.09,.42,.82,.46],content:page.sourceBlocks[1].text}]}]}
  const answer=mineruPageLayout(page,parsed);assert.equal(answer.regions[0].kind,'figure');assert.deepEqual(answer.regions[0].candidateIds,['plot']);assert.equal(answer.regions[0].captionId,'caption');assert.ok(answer.textBlocks.some(group=>group.kind==='caption'))
 })
+
+test('omitted native lines stay between their confirmed neighbors in the same column', () => {
+  const top=source('top','Previous entry. '.repeat(20),.08,.38,.38,.014)
+  const missing=source('missing','Omitted reference',.08,.40,.30,.014)
+  const tail=source('tail','123–127.',.10,.42,.12,.014)
+  const next=source('next','Next entry. '.repeat(20),.08,.44,.38,.014)
+  const last=source('last','Last paragraph. '.repeat(20),.55,.08,.36,.014)
+  const blocks=[top,missing,tail,next,last], page={n:1,sourceBlocks:blocks}
+  const item=b=>({type:'text',index:blocks.indexOf(b),bbox:[b.rect.x,b.rect.y,b.rect.x+b.rect.w,b.rect.y+b.rect.h],content:b.text})
+  const parsed={blocks:[item(top),item(next),item(last)]}
+  const ids=p=>mineruPageLayout(p,parsed).textBlocks.flatMap(g=>g.ids)
+  assert.deepEqual(ids(page),['top','missing','tail','next','last'])
+  // The native stream can place a label from the opposite column between
+  // these two source IDs. Positional disagreement cannot establish a join.
+  const opposite=source('missing',missing.text,.55,.40,.28,.014)
+  assert.deepEqual(ids({...page,sourceBlocks:[top,opposite,tail,next,last]}),['top','next','last','missing','tail'])
+  assert.deepEqual(ids({...page,sourceBlocks:[top,missing,tail,last,next]}),['top','next','last','missing','tail'])
+})
+
 test('MinerU maps disjoint labels independently even when it puts them under the same visual parent',()=>{
  const page={n:1,sourceBlocks:[
   source('first','Figure 6. Measurements from two panels.',.12,.30,.72,.014),

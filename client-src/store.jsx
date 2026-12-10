@@ -91,7 +91,6 @@ const FALLBACK_READER = {
   setSearchQuery: () => undefined,
   scrollToBlock: () => undefined,
   moveBy: () => undefined,
-  openExportMenu: () => undefined,
   openAi: () => undefined,
   toggleLeftPanel: () => undefined,
   toggleAiPanel: () => undefined,

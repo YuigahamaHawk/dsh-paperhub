@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { viewportTextItems, multiplyTransform } from '../client-src/pdf-geometry.js'
 import { groupTextItems } from '../client-src/reflow.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
+import { regionRenderInputs } from '../client-src/region-crop.js'
 
 function inverse([a,b,c,d,e,f]) {
   const det=a*d-b*c
@@ -30,13 +31,26 @@ test('text, glyph boxes and canvas agree for every PDF rotation and a shifted cr
 })
 
 test('neighboring prose is excluded from a model crop without erasing owned equation glyphs', () => {
-  const prose={id:'prose',kind:'paragraph',text:'The final output is:',sourceRect:{x:.1,y:.84,w:.7,h:.03},sourceRects:[{x:.1,y:.84,w:.18,h:.012}]}
+  const prose={id:'prose',kind:'paragraph',text:'The final output is:',sourceRect:{x:.1,y:.84,w:.7,h:.03},sourceRects:[
+    {x:.1,y:.84,w:.18,h:.012}, {x:.32,y:.845,w:.024,h:.012}]}
   const equation={id:'eq',kind:'paragraph',text:'x = e(x)',sourceRect:{x:.35,y:.875,w:.3,h:.015},sourceRects:[{x:.35,y:.875,w:.3,h:.015}]}
   const {content}=applyVisionLayout({pages:[{n:1,blocks:[],sourceBlocks:[prose,equation]}]}, {pages:[{n:1,regions:[{kind:'formula',candidateIds:['eq'],bbox:[.1,.845,.9,.895]}],textBlocks:[{ids:['prose'],kind:'paragraph'}]}]})
   const image=content.pages[0].blocks.find(b=>b.kind==='formula')
-  assert.deepEqual(image.exclusionRects,prose.sourceRects)
+  assert.deepEqual(image.exclusionRects,[prose.sourceRects[1]],'only the glyph run within edge-growth range can be painted')
   assert.ok(content.pages[0].blocks.some(b=>b.id==='prose'&&b.text===prose.text))
   assert.ok(!image.exclusionRects.some(rect=>rect===equation.sourceRect))
+})
+
+test('legacy and compact crops share the same image until a reachable mask or the source page changes', () => {
+  const near = {x:.435,y:.40,w:.021,h:.014}, far = {...near,x:.1}
+  const asset = {page:1,rect:{x:.5,y:.4,w:.22,h:.1},fontSize:12,pageWidth:600,pageHeight:800}
+  const legacy = {...asset,exclusionRects:[far,near]}
+  const visible = regionRenderInputs(legacy)
+  assert.deepEqual(visible.masks,[near],'the fourth possible edge growth can reach this glyph')
+  assert.strictEqual(regionRenderInputs(legacy),visible)
+  assert.equal(visible.key,regionRenderInputs({...asset,exclusionRects:[near]}).key)
+  assert.notEqual(visible.key,regionRenderInputs({...legacy,page:2}).key)
+  assert.notEqual(visible.key,regionRenderInputs({...legacy,exclusionRects:[]}).key)
 })
 
 test('invisible LaTeXiT metadata split over PDF text items is removed without dropping visible text', () => {

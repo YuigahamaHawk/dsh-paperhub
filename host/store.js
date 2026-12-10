@@ -204,6 +204,7 @@ function normalizeDocMeta(raw) {
     id: src.id,
     format,
     title: typeof src.title === 'string' && src.title.trim() !== '' ? src.title.trim().slice(0, 400) : 'Untitled',
+    ...(src.titleEdited === true ? {titleEdited:true} : {}),
     author: typeof src.author === 'string' ? src.author.slice(0, 300) : '',
     size: clampNumber(src.size, 0, Number.MAX_SAFE_INTEGER, 0),
     addedAt: clampNumber(src.addedAt, 0, Number.MAX_SAFE_INTEGER, nowMs()),
@@ -549,7 +550,10 @@ export class ReaderStore {
     const doc = this.getDoc(id)
     if (doc === null) throw new Error(`document ${id} not found`)
     const src = plainObject(patch)
-    if (typeof src.title === 'string' && src.title.trim() !== '') doc.title = src.title.trim().slice(0, 400)
+    if (typeof src.title === 'string' && src.title.trim() !== '') {
+      doc.title = src.title.trim().slice(0, 400)
+      doc.titleEdited = true
+    }
     if (typeof src.author === 'string') doc.author = src.author.slice(0, 300)
     if (Array.isArray(src.tags)) doc.tags = src.tags.filter((t) => typeof t === 'string').slice(0, 30)
     if (typeof src.favorite === 'boolean') doc.favorite = src.favorite
@@ -680,7 +684,7 @@ export class ReaderStore {
     doc.contentVersion = (doc.contentVersion ?? 0) + 1
     doc.updatedAt = nowMs()
     const meta = plainObject(content.meta)
-    if (typeof meta.title === 'string' && meta.title.trim() !== '' && (doc.title === 'Untitled' || doc.title === '')) {
+    if (!doc.titleEdited && typeof meta.title === 'string' && meta.title.trim() !== '' && (doc.title === 'Untitled' || doc.title === '')) {
       doc.title = meta.title.trim().slice(0, 400)
     }
     if (typeof meta.author === 'string' && doc.author === '') doc.author = meta.author.slice(0, 300)

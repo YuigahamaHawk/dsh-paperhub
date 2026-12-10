@@ -1,5 +1,6 @@
 import { VISION_LAYOUT_VERSION, validBox, VISUAL_KINDS } from '../shared/vision-contract.js'
 import { unionRects } from './pdf-geometry.js'
+import { reachableMasks } from './region-crop.js'
 import {parserInlineMath} from '../shared/parser-inline.js'
 import { printedBookmarkHeadings, remapPdfBookmarks } from './toc.js'
 export { VISION_LAYOUT_VERSION }
@@ -172,6 +173,12 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
         asset.numberPlacedInImage = !asset.numberRect
       }
       assets.push({ block: asset, region, position: target ? blocks.indexOf(target) : -1 })
+      if (Array.isArray(region.cropYBounds) && region.cropYBounds.length === 2) {
+        const [top, bottom] = region.cropYBounds
+        // An ink separator must also leave the exact owned PDF glyphs intact.
+        asset.cropYBounds = [top >= 0 && top <= rect.y ? top : 0,
+          bottom <= 1 && bottom >= rect.y + rect.h ? bottom : 1]
+      }
       if (byId.has(region.captionId)) { byId.get(region.captionId).kind = 'caption'; captions++ }
       regions++
     }
@@ -205,10 +212,9 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
         }
       }
       const otherIds = new Set(assets.filter(asset => asset.block !== block).flatMap(asset => asset.block.sourceIds))
-      block.exclusionRects = source.filter(item => !ownedIds.has(item.id) && (excludedIds.has(item.id) || otherIds.has(item.id)))
+      const masks = source.filter(item => !ownedIds.has(item.id) && (excludedIds.has(item.id) || otherIds.has(item.id)))
         .flatMap(item => item.sourceRects?.length ? item.sourceRects : [rectOf(item)])
-        .filter(Boolean)
-        .map(rect => ({ ...rect }))
+      block.exclusionRects = reachableMasks(block, masks).map(rect => ({ ...rect }))
     }
     blocks = blocks.filter(block => !consumed.has(block.id) && (!isImage(block) || !page.sourceBlocks))
     const headings = printedBookmarkHeadings(content.toc, page.n, source)

@@ -16,11 +16,12 @@ import { useReader } from './store.jsx'
 import { ParagraphBlock } from './paragraph.jsx'
 import { Button, EmptyState } from './ui.jsx'
 import { IconBook, IconRefresh, Spinner } from './icons.jsx'
-import { openPdfUrl, renderPdfPage } from './pdf-engine.js'
+import { renderPdfPage } from './pdf-engine.js'
+import { acquireReadingPdf } from './reader-pdf.js'
 import { createPdfRenderQueue, PDF_PAGE_TIMEOUT } from './pdf-render-queue.js'
 import { latexToMathML } from './latex.js'
 import { clamp, clsx } from './util.js'
-import { cropRegionCanvas } from './region-crop.js'
+import { cropRegionCanvas, regionRenderInputs } from './region-crop.js'
 import { tableReadingOrder } from '../shared/media-index.js'
 import { pdfPointScrollTop, resolveReadingAnchor, visiblePdfPoint } from './source-anchors.js'
 
@@ -160,21 +161,10 @@ async function pageCanvasFor(pdf, pageNumber, docId) {
   }
 }
 
-function pdfAssetsFor(api) {
-  const assetUrl = typeof api?.assetUrl === 'function' ? api.assetUrl : (relative) => `/dsh-reader-assets/${String(relative).replace(/^\/+/, '')}`
-  return {
-    moduleUrl: assetUrl('pdf/pdf.mjs'),
-    workerUrl: assetUrl('pdf/pdf.worker.mjs'),
-    cMapUrl: assetUrl('pdf/cmaps/'),
-    standardFontDataUrl: assetUrl('pdf/standard_fonts/'),
-  }
-}
 
 /** Render one normalized page region (0..1 coords) to an image data URL. */
 export function regionImageKey(docId,block,variant){
-  const rect=block?.cropRect??block?.rect
-  const key=rect?`${Number(rect.x).toFixed(5)},${Number(rect.y).toFixed(5)},${Number(rect.w).toFixed(5)},${Number(rect.h).toFixed(5)}`:'none'
-  return `${docId}|${block.id}|${variant}|${key}|${JSON.stringify(block.numberRect??null)}|${JSON.stringify(block.exclusionRects??[])}`
+  return `${docId}|${block.id}|${variant}|${regionRenderInputs(block).key}`
 }
 export async function renderRegionImage(pdf, block, variant, docId) {
   const key=regionImageKey(docId,block,variant)
@@ -193,7 +183,7 @@ export async function renderRegionImage(pdf, block, variant, docId) {
   if (!hasRect && variant !== 'page') throw new Error('missing region rectangle')
   const rect = hasRect ? rawRect : { x: 0, y: 0, w: 1, h: 1 }
   const canvas = await pageCanvasFor(pdf, pageNumber, docId)
-  const { crop, context } = cropRegionCanvas(canvas, rect, { masks: block.exclusionRects ?? [], numberRect: variant === 'formula' ? block.numberRect : undefined, fontSize: block.fontSize, pageWidth: block.pageWidth, pageHeight: block.pageHeight })
+  const { crop, context } = cropRegionCanvas(canvas, rect, { masks: regionRenderInputs(block).masks, cropYBounds: block.cropYBounds, numberRect: variant === 'formula' ? block.numberRect : undefined, fontSize: block.fontSize, pageWidth: block.pageWidth, pageHeight: block.pageHeight })
   // Trim the white page margins around the actual figure/table/equation. The candidate crop is
   // deliberately generous (page top to the caption); this pass removes the surrounding paper.
   let output = crop
@@ -324,7 +314,7 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
   return h(
     'div',
     {
-      className: clsx('dr-region', `dr-region-${variant}`),
+      className: clsx('dr-region', `dr-region-${variant}`, reader.activeSearchHit?.blockId === block.id && !reader.activeSearchHit.translated && 'is-search-match'),
       ref: setRegionElement,
       'data-block-id': block.id,
       'data-region': variant,
@@ -375,6 +365,8 @@ function PdfReflow({ content, reader, t }) {
   // Region keys include source document, coordinates, number masks and exclusions. Retain the
   // bounded cache across tab switches rather than re-rendering every visible figure on return.
   const figurePages = React.useMemo(() => new Set(Array.isArray(content?.figurePages) ? content.figurePages : []), [content])
+  const inlinePageLinks = React.useMemo(() => new Set((content?.pages ?? [])
+    .filter(page => page.blocks?.some(block => block.originalFigurePage)).map(page => page.n)), [content])
   const totalPages = Math.max(1, Number(content?.pageCount) || pages.length)
   const totalBlocks = React.useMemo(() => pages.reduce((sum, page) => sum + (Array.isArray(page.blocks) ? page.blocks.length : 0), 0), [pages])
   // Include the saved block in the first commit so opening a late page never paints page one.
@@ -397,11 +389,11 @@ function PdfReflow({ content, reader, t }) {
     let cancelled = false
     let handle = null
     setRegionPdfError(null)
-    openPdfUrl(api.fileUrl(docId, 'original'), pdfAssetsFor(api))
+    acquireReadingPdf(api, docId)
       .then((opened) => {
         handle = opened
         if (cancelled) {
-          opened.destroy?.()
+          opened.release()
           return
         }
         setRegionPdf(opened.pdf)
@@ -411,11 +403,7 @@ function PdfReflow({ content, reader, t }) {
       })
     return () => {
       cancelled = true
-      try {
-        handle?.destroy?.()
-      } catch {
-        /* ignore */
-      }
+      handle?.release()
       setRegionPdf(null)
     }
   }, [api, docId, hasRegions])
@@ -487,7 +475,7 @@ function PdfReflow({ content, reader, t }) {
             'div',
             { key: entry.key, className: 'dr-pdf-page-sep', role: 'separator', 'aria-label': t('reader.page', undefined, { page: entry.page, total: totalPages }) },
             h('span', { className: 'dr-pdf-page-sep-label' }, t('reader.page', undefined, { page: entry.page, total: totalPages })),
-            h(
+            !inlinePageLinks.has(entry.page) && h(
               'button',
               {
                 type: 'button',
@@ -520,7 +508,14 @@ function PdfReflow({ content, reader, t }) {
               t,
               failed: regionPdfError !== null,
             })
-          : h(ParagraphBlock, { key: entry.key, block: entry.block }),
+          : entry.block.originalFigurePage ? h(React.Fragment, {key:entry.key},
+              h('button', {
+                type:'button', className:'dr-pdf-sep-btn is-figure',
+                title:t('reader.figurePageHint', 'Open the figure in its original layout'),
+                onClick:() => { reader.setMode?.('original'); reader.requestPage?.(entry.block.page) },
+              }, h(IconBook, {size:12}), `${t('reader.original', 'Original')} · ${entry.block.page}`),
+              h(ParagraphBlock, {block:entry.block}))
+            : h(ParagraphBlock, { key: entry.key, block: entry.block }),
     ),
     view.hasMore
       ? h('div', { key: 'pdf-load-more', className: 'dr-pdf-loadmore', ref: sentinelRef }, h(Spinner, { size: 14 }), t('reader.loadingMore', 'Loading more text…'))
@@ -552,7 +547,6 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   const handleRef = React.useRef(null)
   const zoomAnchor = React.useRef(null)
 
-  const assets = React.useMemo(() => pdfAssetsFor(api), [api])
 
   // ----- open the document ----------------------------------------------------------
   const tRef = React.useRef(t)
@@ -568,12 +562,12 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
     ;(async () => {
       let handle = null
       try {
-        handle = await openPdfUrl(api.fileUrl(docId, 'original'), assets)
+        handle = await acquireReadingPdf(api, docId)
         const pdf = handle.pdf
         const firstPage = await pdf.getPage(1)
         const viewport = firstPage.getViewport({ scale: 1 })
         if (cancelled) {
-          await handle.destroy()
+          handle.release()
           return
         }
         handleRef.current = handle
@@ -587,13 +581,7 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
           baseHeight: Number(viewport?.height) || 792,
         })
       } catch (error) {
-        if (handle !== null) {
-          try {
-            await handle.destroy()
-          } catch {
-            /* ignore */
-          }
-        }
+        handle?.release()
         if (!cancelled) setState({ status: 'error', error: readErrorMessage(error), pdf: null, mod: null, pageCount: 0, baseWidth: 612, baseHeight: 792 })
       }
     })()
@@ -601,16 +589,9 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
       cancelled = true
       const handle = handleRef.current
       handleRef.current = null
-      if (handle !== null) {
-        try {
-          const pending = handle.destroy()
-          if (pending !== null && typeof pending?.catch === 'function') pending.catch(() => undefined)
-        } catch {
-          /* ignore */
-        }
-      }
+      handle?.release()
     }
-  }, [doc?.id, api, assets, attempt])
+  }, [doc?.id, api, attempt])
 
   // ----- measure the available width (fit width) -------------------------------------
   React.useLayoutEffect(() => {

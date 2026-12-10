@@ -1,4 +1,5 @@
 import { findNearestBlockId } from './reflow.js'
+import { printedSectionOutline } from './pdf-sections.js'
 
 const pdfBookmark = entry => typeof entry?.id === 'string' && entry.id.startsWith('pdf-toc-')
 const normalizedTitle = text => String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase()
@@ -80,7 +81,12 @@ export function remapPdfBookmarks(content, pages, cachedTargets) {
 // block. Resolve their displayed targets without rewriting the saved document.
 export function readingOutline(content, cachedTargets) {
   const toc = Array.isArray(content?.toc) ? content.toc : []
-  if (!Array.isArray(content?.pages) || !toc.some(pdfBookmark)) return toc
+  if (!Array.isArray(content?.pages)) return toc
+  if (!toc.some(pdfBookmark)) {
+    // Previously imported PDFs can use the printed outline without re-extraction.
+    if (!content.visionLayoutStatus && toc.every(entry => entry.id?.startsWith('h-toc-'))) return printedSectionOutline(content.pages, toc)
+    return toc
+  }
   const remapped = remapPdfBookmarks(content, content.pages, cachedTargets)
   if (remapped.length === toc.length) return remapped
   const byId = new Map(remapped.map(entry => [entry.id, entry]))

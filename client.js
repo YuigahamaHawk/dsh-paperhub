@@ -588,16 +588,19 @@ var DEVELOPMENT_ZH = {
 // client-src/i18n.js
 var EN = {
   "media.tab": "Figures",
-  "media.tabTitle": "Figures, tables and equations",
-  "media.find": "Find a figure, table or equation\u2026",
-  "media.empty": "No figures indexed",
-  "media.emptyHint": "Extracted figures, tables, equations and EPUB images appear here.",
+  "media.tabTitle": "Figures and tables",
+  "media.find": "Find a figure or table\u2026",
+  "media.empty": "No figures or tables indexed",
+  "media.emptyHint": "Extracted figures, tables and EPUB images appear here.",
   "media.figure": "Figure",
   "media.table": "Table",
   "media.formula": "Equation",
   "media.page": "Figure page",
-  "media.preview": "Figure preview",
-  "media.enlarge": "Enlarge figure",
+  "media.preview": "Preview",
+  "media.enlarge": "Enlarge",
+  "media.retry": "Retry preview",
+  "media.thumbnailLoading": "Loading preview\u2026",
+  "media.thumbnailFailed": "Preview unavailable",
   "media.zoomIn": "Zoom in",
   "media.zoomOut": "Zoom out",
   "media.fit": "Fit",
@@ -614,7 +617,9 @@ var EN = {
   "connection.retry": "Retry connection",
   "ann.noteUpdated": "Annotation updated",
   "reader.search.translation": "Translation",
-  "reader.search.limited": "First 80 matches; narrow your search.",
+  "reader.search.range": "{start}\u2013{end} of {count} matches",
+  "reader.search.previous": "Previous results",
+  "reader.search.next": "Next results",
   "tabs.documents": "Open documents",
   "tabs.close": "Close {title}",
   "tabs.limit": "Close a document before opening another tab.",
@@ -815,6 +820,8 @@ var EN = {
   "reader.export.summary": "Export AI summary (.md)",
   "reader.export.text": "Export document text (.md)",
   "reader.export.original": "Download original file",
+  "reader.adoptTitle": "Use printed title",
+  "reader.titleSaveError": "Could not save the title.",
   "reader.export.done": "Exported",
   "reader.loading": "Opening document\u2026",
   "reader.extractFailed": "Could not parse this document: {message}",
@@ -912,6 +919,7 @@ var EN = {
   "settings.data.usage": "Library size: {size}",
   "settings.data.exportAll": "Export all notes",
   "settings.data.exportAll.done": "All notes exported",
+  "settings.data.exportAll.failed": "Could not read \u201C{title}\u201D: {message}",
   "settings.about": "dsh-paperhub brings bilingual reading, AI Q&A, annotations and Zotero sync to DeepSeek Harness. Saved results are available when you reopen a document.",
   "zotero.title": "Zotero sync",
   "zotero.mode.web": "Web API",
@@ -944,10 +952,10 @@ var EN = {
 };
 var ZH = {
   "media.tab": "\u56FE\u8868",
-  "media.tabTitle": "\u56FE\u8868\u4E0E\u516C\u5F0F\u76EE\u5F55",
-  "media.find": "\u641C\u7D22\u56FE\u3001\u8868\u6216\u516C\u5F0F\u2026",
+  "media.tabTitle": "\u56FE\u8868\u76EE\u5F55",
+  "media.find": "\u641C\u7D22\u56FE\u6216\u8868\u2026",
   "media.empty": "\u6682\u65E0\u56FE\u8868",
-  "media.emptyHint": "\u5DF2\u63D0\u53D6\u7684\u56FE\u3001\u8868\u3001\u516C\u5F0F\u53CA EPUB \u56FE\u7247\u4F1A\u5217\u5728\u8FD9\u91CC\u3002",
+  "media.emptyHint": "\u5DF2\u63D0\u53D6\u7684\u56FE\u3001\u8868\u53CA EPUB \u56FE\u7247\u4F1A\u5217\u5728\u8FD9\u91CC\u3002",
   "media.figure": "\u56FE",
   "media.table": "\u8868",
   "media.formula": "\u516C\u5F0F",
@@ -957,6 +965,9 @@ var ZH = {
   "media.page": "\u56FE\u8868\u9875",
   "media.preview": "\u56FE\u8868\u9884\u89C8",
   "media.enlarge": "\u653E\u5927\u67E5\u770B",
+  "media.retry": "\u91CD\u8BD5\u9884\u89C8",
+  "media.thumbnailLoading": "\u6B63\u5728\u52A0\u8F7D\u9884\u89C8\u2026",
+  "media.thumbnailFailed": "\u9884\u89C8\u6682\u65F6\u4E0D\u53EF\u7528",
   "media.zoomIn": "\u653E\u5927",
   "media.zoomOut": "\u7F29\u5C0F",
   "media.fit": "\u9002\u5E94\u7A97\u53E3",
@@ -973,7 +984,9 @@ var ZH = {
   "connection.retry": "\u91CD\u8BD5\u8FDE\u63A5",
   "ann.noteUpdated": "\u6279\u6CE8\u5DF2\u66F4\u65B0",
   "reader.search.translation": "\u8BD1\u6587",
-  "reader.search.limited": "\u663E\u793A\u524D80\u5904\u5339\u914D\uFF0C\u53EF\u7EE7\u7EED\u8F93\u5165\u4EE5\u7F29\u5C0F\u8303\u56F4\u3002",
+  "reader.search.range": "\u7B2C {start}\u2013{end} \u5904\uFF0C\u5171 {count} \u5904\u5339\u914D",
+  "reader.search.previous": "\u4E0A\u4E00\u7EC4\u7ED3\u679C",
+  "reader.search.next": "\u4E0B\u4E00\u7EC4\u7ED3\u679C",
   "tabs.documents": "\u5DF2\u6253\u5F00\u7684\u6587\u732E",
   "tabs.close": "\u5173\u95ED {title}",
   "tabs.limit": "\u5DF2\u6253\u5F0032\u7BC7\u6587\u732E\uFF0C\u8BF7\u5148\u5173\u95ED\u4E00\u4E2A\u6807\u7B7E\u3002",
@@ -1172,6 +1185,8 @@ var ZH = {
   "reader.export.summary": "\u5BFC\u51FA AI \u6458\u8981\uFF08.md\uFF09",
   "reader.export.text": "\u5BFC\u51FA\u5168\u6587\uFF08.md\uFF09",
   "reader.export.original": "\u4E0B\u8F7D\u539F\u59CB\u6587\u4EF6",
+  "reader.adoptTitle": "\u91C7\u7528\u9996\u9875\u9898\u540D",
+  "reader.titleSaveError": "\u4E66\u540D\u4FDD\u5B58\u5931\u8D25\u3002",
   "reader.export.done": "\u5DF2\u5BFC\u51FA",
   "reader.loading": "\u6B63\u5728\u6253\u5F00\u6587\u6863\u2026",
   "reader.extractFailed": "\u89E3\u6790\u6587\u6863\u5931\u8D25\uFF1A{message}",
@@ -1269,6 +1284,7 @@ var ZH = {
   "settings.data.usage": "\u4E66\u5E93\u5360\u7528\uFF1A{size}",
   "settings.data.exportAll": "\u5BFC\u51FA\u5168\u90E8\u7B14\u8BB0",
   "settings.data.exportAll.done": "\u5168\u90E8\u7B14\u8BB0\u5DF2\u5BFC\u51FA",
+  "settings.data.exportAll.failed": "\u8BFB\u53D6\u300A{title}\u300B\u7684\u7B14\u8BB0\u5931\u8D25\uFF1A{message}",
   "settings.about": "\u667A\u80FD\u6587\u732E\u5E93\u4E0E\u9605\u8BFB\u5668 \u652F\u6301\u53CC\u8BED\u9605\u8BFB\u3001AI \u95EE\u7B54\u3001\u6279\u6CE8\u4E0E Zotero \u540C\u6B65\u3002\u91CD\u65B0\u6253\u5F00\u6587\u732E\u65F6\u53EF\u4EE5\u7EE7\u7EED\u67E5\u770B\u5DF2\u4FDD\u5B58\u7684\u7ED3\u679C\u3002",
   "zotero.title": "Zotero \u540C\u6B65",
   "zotero.mode.web": "Web API",
@@ -1690,7 +1706,6 @@ var FALLBACK_READER = {
   setSearchQuery: () => void 0,
   scrollToBlock: () => void 0,
   moveBy: () => void 0,
-  openExportMenu: () => void 0,
   openAi: () => void 0,
   toggleLeftPanel: () => void 0,
   toggleAiPanel: () => void 0,
@@ -3239,6 +3254,7 @@ function MediaCard({ entry: group, reader, images }) {
   const [partId, setPartId] = import_react6.default.useState(null);
   const entry = group.parts?.find((part) => part.id === partId) ?? group;
   const host = import_react6.default.useRef(null), [src, setSrc] = import_react6.default.useState(""), [failed, setFailed] = import_react6.default.useState(false), [visible, setVisible] = import_react6.default.useState(false);
+  const [attempt, setAttempt] = import_react6.default.useState(0);
   const { t } = reader;
   const selected = reader.askSource?.kind === "media" && reader.askSource.id === entry.id;
   const source = {
@@ -3267,7 +3283,7 @@ function MediaCard({ entry: group, reader, images }) {
   import_react6.default.useEffect(() => {
     if (!visible) return;
     let stopped = false;
-    images.image(entry).then((value) => {
+    images.image(entry, { retry: attempt > 0 }).then((value) => {
       if (!stopped) {
         setSrc(value);
         setFailed(!value);
@@ -3278,7 +3294,7 @@ function MediaCard({ entry: group, reader, images }) {
     return () => {
       stopped = true;
     };
-  }, [images, entry.block, visible]);
+  }, [images, entry.block, visible, attempt]);
   return h3(
     "div",
     { className: `dr-media-card${selected ? " is-selected" : ""}`, ref: host },
@@ -3294,13 +3310,21 @@ function MediaCard({ entry: group, reader, images }) {
     h3(
       "button",
       { type: "button", className: "dr-media-item", title: entry.caption, "data-media-id": entry.id, "aria-pressed": selected, onClick: select },
-      h3("span", { className: "dr-media-thumbnail" }, src ? h3("img", { src, alt: labelFor(entry, t), loading: "lazy" }) : h3("span", null, failed ? t("media.thumbnailFailed", "Preview unavailable; open the original page") : t("media.thumbnailLoading", "Loading preview\u2026"))),
+      h3("span", { className: "dr-media-thumbnail" }, src ? h3("img", { src, alt: labelFor(entry, t), loading: "lazy", onError: () => {
+        setSrc("");
+        setFailed(true);
+      } }) : h3("span", null, failed ? t("media.thumbnailFailed", "Preview unavailable") : t("media.thumbnailLoading", "Loading preview\u2026"))),
       h3("span", { className: "dr-media-item-meta" }, labelFor(entry, t), entry.page ? ` \xB7 p.${entry.page}` : ""),
       entry.caption ? h3(Caption, { entry, reader }) : null
     ),
-    src || selected ? h3(
+    src || selected || failed ? h3(
       "div",
       { className: "dr-media-card-actions" },
+      failed ? h3(Button, { size: "sm", variant: "ghost", onClick: () => {
+        setFailed(false);
+        setAttempt((n) => n + 1);
+      } }, t("media.retry", "Retry preview")) : null,
+      failed && reader.doc.format === "pdf" && entry.page ? h3(Button, { size: "sm", variant: "ghost", onClick: () => reader.jumpTo({ page: entry.page }) }, t("media.original", "Open original page")) : null,
       selected ? h3(Button, { size: "sm", variant: "ghost", icon: h3(IconChat, { size: 13 }), onClick: () => reader.askAbout(source) }, t("ai.askSource", "Ask about this")) : null,
       src ? h3(Button, { size: "sm", variant: "ghost", onClick: () => reader.previewMedia?.({ blockId: entry.id, src }) }, t("media.enlarge", "Enlarge figure")) : null
     ) : null
@@ -3864,6 +3888,73 @@ function findNearestBlockId(pages, page) {
   return null;
 }
 
+// client-src/pdf-sections.js
+var roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX"];
+var mainHeading = /^([IVX]+)\.\s+([\p{Lu}][\p{Lu}\p{N}\p{M}\p{Pd} &/,:()’'‐]{3,110})$/u;
+var subHeading = new RegExp("^([A-Z])\\.\\s+(\\p{Lu}[^.!?;]{1,95})$", "u");
+var appendixOrEnd = /^(?:REFERENCES|BIBLIOGRAPHY|ACKNOWLEDG(?:E)?MENTS?|APPENDIX(?:\s+[A-Z])?)$/u;
+var normalize = (text2) => String(text2 ?? "").replace(/\s+/gu, " ").trim();
+var similar = (a, b) => a > 0 && b > 0 && Math.abs(a - b) <= Math.max(a, b) * 0.13;
+function printedStarts(page) {
+  const source = page.sourceBlocks ?? page.visionSourceBlocks ?? [];
+  const byId = new Map(source.map((line) => [line.id, line]));
+  const longLines = source.filter((line) => line.sourceRect?.w >= 0.24 && line.text?.length >= 38);
+  return (page.blocks ?? []).map((block) => {
+    const line = byId.get(block.id);
+    if (!line?.sourceRect || !["paragraph", "heading", "list"].includes(block.kind)) return { block };
+    const text2 = normalize(line.text), prose2 = normalize(block.text);
+    if (prose2 !== text2 && !prose2.startsWith(text2 + " ")) return { block };
+    const entry = { block, line, text: text2 };
+    const main2 = mainHeading.exec(text2);
+    if (!main2 && !appendixOrEnd.test(text2)) return entry;
+    const r2 = line.sourceRect, center = r2.x + r2.w / 2;
+    const peers = longLines.filter((other) => {
+      const box = other.sourceRect;
+      return other.id !== line.id && center > box.x && center < box.x + box.w && Math.abs(center - box.x - box.w / 2) < 0.045;
+    });
+    if (peers.length >= 3) {
+      if (main2) entry.rank = roman.indexOf(main2[1]) + 1;
+      else entry.endHeading = true;
+    }
+    return entry;
+  });
+}
+function printedSectionOutline(pages, fallback) {
+  const rows = pages.flatMap((page) => printedStarts(page));
+  const mains = rows.filter((row) => row.rank);
+  if (mains.length < 3 || mains.some((row, i) => row.rank !== i + 1 || !similar(row.line.fontSize, mains[0].line.fontSize))) return fallback;
+  const byBlock = new Map(fallback.map((entry) => [entry.blockId, entry]));
+  const found = /* @__PURE__ */ new Map();
+  const add = (row, level) => found.set(row.block.id, { id: "print-" + row.block.id, title: row.text, page: row.block.page, blockId: row.block.id, level });
+  let chapter, letters3 = [];
+  const closeSection = () => {
+    if (letters3.length >= 2) for (const row of letters3) add(row, 2);
+    letters3 = [];
+  };
+  for (const row of rows) {
+    if (row.rank || row.endHeading && chapter && similar(row.line.fontSize, chapter.line.fontSize)) {
+      closeSection();
+      add(row, 1);
+      chapter = row.rank ? row : null;
+    } else if (chapter && row.text) {
+      const letter = subHeading.exec(row.text)?.[1];
+      if (letter && letter.charCodeAt(0) - 65 === letters3.length && (!letters3.length || similar(row.line.fontSize, letters3[0].line.fontSize))) letters3.push(row);
+    }
+  }
+  closeSection();
+  return rows.flatMap(({ block, line, text: text2 }) => {
+    if (found.has(block.id)) return [found.get(block.id)];
+    const old = byBlock.get(block.id);
+    if (!old) return [];
+    if (line && text2 !== normalize(old.title)) {
+      const tail = normalize(old.title).slice(text2.length).trim();
+      const shape = (s) => s.replace(/[\d.,]+/gu, "#").replace(/\s+/gu, " ").toLowerCase();
+      if (/\d/u.test(text2) && shape(text2) === shape(tail) || new RegExp("^\\d+\\)\\s+.+:\\s+\\p{Lu}", "u").test(old.title)) return [];
+    }
+    return [old];
+  });
+}
+
 // client-src/toc.js
 var pdfBookmark = (entry) => typeof entry?.id === "string" && entry.id.startsWith("pdf-toc-");
 var normalizedTitle = (text2) => String(text2 ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
@@ -3929,7 +4020,11 @@ function remapPdfBookmarks(content, pages, cachedTargets) {
 }
 function readingOutline(content, cachedTargets) {
   const toc = Array.isArray(content?.toc) ? content.toc : [];
-  if (!Array.isArray(content?.pages) || !toc.some(pdfBookmark)) return toc;
+  if (!Array.isArray(content?.pages)) return toc;
+  if (!toc.some(pdfBookmark)) {
+    if (!content.visionLayoutStatus && toc.every((entry) => entry.id?.startsWith("h-toc-"))) return printedSectionOutline(content.pages, toc);
+    return toc;
+  }
   const remapped = remapPdfBookmarks(content, content.pages, cachedTargets);
   if (remapped.length === toc.length) return remapped;
   const byId = new Map(remapped.map((entry) => [entry.id, entry]));
@@ -4112,6 +4207,118 @@ async function readNativeCaptionLabels(page, pdfPage) {
 function parserHasBareCaptionLabel(page) {
   const text2 = (content) => typeof content === "string" ? content : Array.isArray(content) ? content.map((span) => text2(span?.content)).join("") : "";
   return page?.blocks?.some((b) => ["text", "paragraph_title"].includes(b.type) ? isBareMediaLabel(text2(b.content)) : Array.isArray(b.content) && b.content.some((s) => /_caption$/.test(s.type) && isBareMediaLabel(text2(s.content))));
+}
+
+// client-src/pdf-title.js
+function embeddedPdfTitle(...values) {
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const text2 = value.replace(/\s+/gu, " ").trim();
+    if (text2 && !/^(?:(?:microsoft (?:word|powerpoint)\s*[-–—]\s*)?(?:untitled(?: document| presentation)?|document\s*\d*|presentation\s*\d*|main)(?:\.\w{2,4})?|未命名(?:文档)?\d*)$/iu.test(text2)) return text2.slice(0, 400);
+  }
+  return "";
+}
+function printedPdfTitle(page, bodyFont) {
+  if (!page?.width || !page.height || !(bodyFont > 0)) return "";
+  const candidates = page.lines.filter((line) => {
+    const top = 1 - (line.y + line.fontSize) / page.height;
+    return top >= 0.018 && top <= 0.55 && line.fontSize >= bodyFont * 1.27 && line.width >= page.width * 0.09 && line.width <= page.width && new RegExp("\\p{L}", "u").test(line.text);
+  }).sort((a, b) => b.y - a.y || a.x - b.x);
+  if (!candidates.length) return "";
+  let largest = Math.max(...candidates.map((line) => line.fontSize));
+  let lines = candidates.filter((line) => line.fontSize >= largest * 0.92);
+  if (lines.length === 1 && lines[0].y === candidates[0].y && new RegExp("^\\p{L}{1,16}$", "u").test(lines[0].text) && 1 - (lines[0].y + lines[0].fontSize) / page.height < 0.12) {
+    const rest = candidates.filter((line) => line.y < lines[0].y - largest);
+    if (!rest.length) return "";
+    largest = Math.max(...rest.map((line) => line.fontSize));
+    lines = rest.filter((line) => line.fontSize >= largest * 0.92);
+  }
+  if (lines.length > 9 || 1 - (lines[0].y + largest) / page.height > 0.39) return "";
+  for (let i = 1; i < lines.length; i++) {
+    const a = lines[i - 1], b = lines[i];
+    const left = Math.abs(a.x - b.x);
+    const center = Math.abs(a.x + a.width / 2 - (b.x + b.width / 2));
+    if (a.y - b.y < largest * 0.65 || a.y - b.y > largest * 1.85 || Math.min(left, center) > page.width * 0.065) return "";
+  }
+  const text2 = lines.reduce((title, line) => title + (title && !/[-‐]$/.test(title) ? " " : "") + line.text.trim(), "");
+  if (text2.length > 310 || text2.length < 10 || (text2.match(new RegExp("\\p{L}", "gu"))?.length ?? 0) < 8 || !(text2.split(/\s+/u).length >= 3 || new RegExp("\\p{Script=Han}{5}", "u").test(text2)) || /^(?:abstract|introduction|references|appendix|table of contents|proceedings of|transactions on|journal of)\b/i.test(text2) || /(?:@|\b(?:copyright|all rights reserved|vol\.\s*\d))|^\s*(?:fig(?:ure)?\.?|table)\s*\d/iu.test(text2)) return "";
+  return text2;
+}
+function savedPdfTitleCandidate(doc, content) {
+  if (doc?.format !== "pdf" || doc.source === "zotero" || doc.titleEdited || embeddedPdfTitle(doc.title)) return "";
+  const meta = embeddedPdfTitle(content?.meta?.title);
+  if (meta) return meta;
+  const page = content?.pages?.find((p2) => p2.n === 1);
+  if (!page?.width || !page.height) return "";
+  const lines = (page.sourceBlocks ?? page.visionSourceBlocks ?? []).filter((b) => b.sourceRect && b.fontSize > 0).map((b) => ({ text: b.text, fontSize: b.fontSize, x: b.sourceRect.x * page.width, y: b.y, width: b.sourceRect.w * page.width }));
+  return printedPdfTitle({ width: page.width, height: page.height, lines }, page.fontSize);
+}
+
+// client-src/pdf-base-figures.js
+function embeddedImageRects(operators2, viewport, pdfjs) {
+  const { OPS, Util } = pdfjs;
+  const stack = [viewport.transform];
+  const boxes = [];
+  for (let i = 0; i < operators2.fnArray.length; i++) {
+    const kind = operators2.fnArray[i], args = operators2.argsArray[i];
+    const matrix = stack[stack.length - 1];
+    if (kind === OPS.save || kind === OPS.paintFormXObjectBegin) {
+      stack.push(kind === OPS.paintFormXObjectBegin && args?.[0] ? Util.transform(matrix, args[0]) : matrix);
+    } else if (kind === OPS.restore || kind === OPS.paintFormXObjectEnd) {
+      if (stack.length > 1) stack.pop();
+    } else if (kind === OPS.transform) {
+      stack[stack.length - 1] = Util.transform(matrix, args);
+    } else if (kind === OPS.paintImageXObject || kind === OPS.paintInlineImageXObject) {
+      const [a, b, c2, d, e, f] = matrix;
+      const x = Math.max(0, Math.min(e, e + a, e + c2, e + a + c2) / viewport.width);
+      const y = Math.max(0, Math.min(f, f + b, f + d, f + b + d) / viewport.height);
+      const w = Math.min(1, Math.max(e, e + a, e + c2, e + a + c2) / viewport.width) - x;
+      const h16 = Math.min(1, Math.max(f, f + b, f + d, f + b + d) / viewport.height) - y;
+      if (w >= 0.05 && h16 >= 0.025 && w * h16 < 0.75) boxes.push({ x, y, w, h: h16 });
+    }
+  }
+  return boxes;
+}
+var figureStart = /^\s*(?:fig(?:ure)?\.?|图)\s*\d+/iu;
+var panelLabels = /^(?:\s*[([][a-z0-9][)\]]\s*)+$/iu;
+function mixedPageFigures(blocks, source, images, page, isCaption) {
+  const captions = source.filter((line) => figureStart.test(line.text) && isCaption(line) && line.sourceRect);
+  const rows = [];
+  for (const line of captions) {
+    const block = blocks.find((b) => b.text?.includes(line.text) && (line.id === b.id || line.id.startsWith(b.id + "l")));
+    if (!block || rows.some((row) => row.block === block)) continue;
+    const prefix = block.text.slice(0, block.text.indexOf(line.text)).trim();
+    if (prefix && !panelLabels.test(prefix)) continue;
+    rows.push({ line, block, images: [] });
+  }
+  for (const box of images) {
+    const cx = box.x + box.w / 2;
+    const below = rows.filter(({ line }) => {
+      const r2 = line.sourceRect;
+      return cx >= r2.x - 0.035 && cx <= r2.x + r2.w + 0.035 && r2.y >= box.y + box.h - 6e-3 && r2.y - box.y - box.h < 0.12;
+    }).sort((a, b) => a.line.sourceRect.y - b.line.sourceRect.y);
+    if (below[0]) below[0].images.push(box);
+  }
+  const replacements = /* @__PURE__ */ new Map();
+  for (const { line, block, images: parts } of rows) {
+    if (!parts.length) continue;
+    const image = unionRects(parts);
+    const capTop = line.sourceRect.y;
+    const inColumn = source.filter((other) => {
+      const r2 = other.sourceRect;
+      return r2 && other.id !== line.id && r2.x + r2.w > image.x && r2.x < image.x + image.w && r2.y >= image.y && r2.y < capTop - 2e-3;
+    });
+    if (inColumn.some((other) => other.text?.length > 42 || figureStart.test(other.text))) continue;
+    const rect2 = unionRects([...parts, ...inColumn.filter((other) => panelLabels.test(other.text)).map((other) => other.sourceRect)]);
+    const label = { ...block, kind: "caption", text: block.text.slice(block.text.indexOf(line.text)) };
+    const figure = { id: line.id + "-image", kind: "figure", text: "", page, rect: rect2 };
+    replacements.set(block, [figure, label]);
+  }
+  const unresolved = blocks.find((block) => !replacements.has(block) && (figureStart.test(block.text) && isCaption(block) || captions.some((line) => block.text?.includes(line.text))));
+  return {
+    blocks: blocks.flatMap((block) => replacements.get(block) ?? [block === unresolved ? { ...block, originalFigurePage: true } : block]),
+    count: replacements.size
+  };
 }
 
 // client-src/pdf-engine.js
@@ -4306,15 +4513,15 @@ async function readDocumentMeta(pdf) {
     metadata = result?.metadata ?? null;
   } catch {
   }
-  let xmpTitle = "";
+  let xmpTitle, xmpAuthor;
   try {
-    xmpTitle = String(metadata?.get?.("dc:title") ?? "");
+    xmpTitle = metadata?.get?.("dc:title");
+    xmpAuthor = metadata?.get?.("dc:creator");
   } catch {
-    xmpTitle = "";
   }
   return {
-    title: readMetaString([info?.Title, info?.title, xmpTitle]),
-    author: readMetaString([info?.Author, info?.author])
+    title: embeddedPdfTitle(info?.Title, info?.title, xmpTitle),
+    author: readMetaString([info?.Author, info?.author, Array.isArray(xmpAuthor) ? xmpAuthor.filter((name) => typeof name === "string").join("; ") : xmpAuthor])
   };
 }
 async function resolveDestPage(pdf, dest) {
@@ -4554,8 +4761,14 @@ function mergeFormulaFragments(blocks) {
     if (block === null || typeof block !== "object") continue;
     const text2 = String(block.text ?? "").trim();
     const mathChars = (text2.match(FORMULA_MATH_RE) ?? []).length;
-    const proseLike = mathChars === 0 && /^[A-Z][a-z]{2,}(?:\s+[a-z]{2,}){2,}/.test(text2);
-    const canContinue = group.length > 0 && group.length < 10 && (block.kind === "paragraph" || block.kind === "formula" || block.kind === "list" || block.kind === "footnote" && text2.length <= 4) && text2 !== "" && text2.length <= 140 && !proseLike && (text2.length <= 70 || mathChars > 0);
+    const proseLike = /\b(?:[a-z]{3,}\s+){2}[a-z]{3,}\b/i.test(text2);
+    const sectionStart = new RegExp("^(?:[IVXLCDM]+|[A-Z])\\.\\s+\\p{Lu}[\\p{L} -]{3}", "u").test(text2);
+    if (block.kind !== "formula" && (proseLike || sectionStart)) {
+      flush();
+      merged.push(block);
+      continue;
+    }
+    const canContinue = group.length > 0 && group.length < 10 && (block.kind === "paragraph" || block.kind === "formula" || block.kind === "list" || block.kind === "footnote" && text2.length <= 4) && text2 !== "" && text2.length <= 140 && (text2.length <= 70 || mathChars > 0);
     if (isFormulaLikeBlock(block) || canContinue) {
       group.push(block);
       continue;
@@ -4943,6 +5156,24 @@ async function importPdf(arrayBuffer, opts = {}) {
       }
       const allCaptions = consolidated.filter(isCaptionBlock);
       const hasTableCaption = allCaptions.some((block) => /^(?:table|表)\s*[\d一二三四五六七八九十]/i.test(String(block.text ?? "").trim()));
+      const mixedFigures = !hasTableCaption && allCaptions.some((cap) => consolidated.some((b) => b.y > cap.y + 2 && (b.kind === "heading" || isBodyLikeBlock(b))));
+      if (mixedFigures) {
+        let imageRects = [];
+        try {
+          const nativePage = await pdf.getPage(page.n);
+          try {
+            imageRects = embeddedImageRects(await nativePage.getOperatorList(), nativePage.getViewport({ scale: 1 }), pdfjs);
+          } finally {
+            nativePage.cleanup();
+          }
+        } catch {
+        }
+        const mixed = mixedPageFigures(consolidated, sourceBlocks, imageRects, page.n, isCaptionBlock);
+        pages.push({ n: page.n, blocks: mixed.blocks });
+        figurePages.push(page.n);
+        figureCount += mixed.count;
+        continue;
+      }
       if (!hasTableCaption && allCaptions.length > 1) {
         const ordered = [...allCaptions].sort((a, b) => (Number(b.y) || 0) - (Number(a.y) || 0));
         const intervals = [];
@@ -5055,12 +5286,12 @@ async function importPdf(arrayBuffer, opts = {}) {
     mergeParagraphContinuations(pages);
     for (const page of pages) Object.assign(page, sourcePages.get(page.n) ?? {});
     let toc = await buildToc(pdf, pages);
-    if (toc.length === 0) toc = buildHeadingToc(pages);
+    if (toc.length === 0) toc = printedSectionOutline(pages, buildHeadingToc(pages));
     onStage?.("blocks");
     const thumbDataUrl = await renderThumbnail(pdf);
     onStage?.("thumb");
     onProgress?.({ done: pageLimit, total: pageLimit });
-    const meta = { title: documentMeta.title, author: documentMeta.author, pageCount };
+    const meta = { title: documentMeta.title || printedPdfTitle(extracted[0], documentMedianFontSize), author: documentMeta.author, pageCount };
     if (meta.title === "") delete meta.title;
     if (meta.author === "") delete meta.author;
     if (truncated) {
@@ -5084,6 +5315,52 @@ async function importPdf(arrayBuffer, opts = {}) {
     await destroyDocument(pdf, loadingTask);
   }
 }
+
+// client-src/reader-pdf.js
+function pdfAssetsFor(api) {
+  const asset = api.assetUrl ?? ((relative) => "/dsh-reader-assets/" + relative);
+  return {
+    moduleUrl: asset("pdf/pdf.mjs"),
+    workerUrl: asset("pdf/pdf.worker.mjs"),
+    cMapUrl: asset("pdf/cmaps/"),
+    standardFontDataUrl: asset("pdf/standard_fonts/")
+  };
+}
+function createReadingPdfPool(open2) {
+  const scopes = /* @__PURE__ */ new WeakMap();
+  return async function acquire(api, docId) {
+    if (!scopes.has(api)) scopes.set(api, /* @__PURE__ */ new Map());
+    const documents = scopes.get(api);
+    let entry = documents.get(docId);
+    if (!entry) {
+      entry = { opening: open2(api.fileUrl(docId, "original"), pdfAssetsFor(api)), users: 0 };
+      documents.set(docId, entry);
+    }
+    entry.users++;
+    try {
+      const handle = await entry.opening;
+      let released = false;
+      return {
+        pdf: handle.pdf,
+        mod: handle.mod,
+        release() {
+          if (released) return;
+          released = true;
+          if (--entry.users !== 0) return;
+          queueMicrotask(() => {
+            if (entry.users || documents.get(docId) !== entry) return;
+            documents.delete(docId);
+            handle.destroy().catch(() => void 0);
+          });
+        }
+      };
+    } catch (error) {
+      if (documents.get(docId) === entry) documents.delete(docId);
+      throw error;
+    }
+  };
+}
+var acquireReadingPdf = createReadingPdfPool(openPdfUrl);
 
 // client-src/pdf-view.jsx
 var import_react9 = __toESM(require("react"), 1);
@@ -20222,8 +20499,9 @@ function ParagraphBlock({ block, className }) {
   const displayMode = settings?.ai?.translate?.mode ?? "bilingual";
   const expectedSource = mathRecord?.maths ? protectInlineMath(mathRecord) : block.text;
   const translationText = entry?.status === "done" && (!entry.source || entry.source === expectedSource) ? entry.text : "";
-  const replaceOriginal = translateEnabled && displayMode === "replace" && translationText !== "";
-  const showTranslation = translateEnabled && displayMode !== "replace";
+  const revealOriginalHit = reader.activeSearchHit?.blockId === blockId && !reader.activeSearchHit.translated;
+  const replaceOriginal = translateEnabled && displayMode === "replace" && translationText !== "" && !revealOriginalHit;
+  const showTranslation = translateEnabled && !replaceOriginal;
   const inlineHtml = typeof block.html === "string" && block.html.trim() !== "" ? block.html : null;
   const textNode = mathRecord?.maths ? h5(InlineMathText, { segments: mathRecord.segments, sourceAnchors: true }) : block.text ?? "";
   let content;
@@ -20237,7 +20515,7 @@ function ParagraphBlock({ block, className }) {
     content = h5(
       "div",
       { className: "dr-block-heading" },
-      inlineHtml !== null ? h5(Tag, { dangerouslySetInnerHTML: { __html: inlineHtml } }) : h5(Tag, null, block.text ?? "")
+      replaceOriginal ? h5(Tag, { "data-annotation-layer": "translation" }, h5(InlineTranslation, { text: translationText, record: mathRecord })) : inlineHtml !== null ? h5(Tag, { dangerouslySetInnerHTML: { __html: inlineHtml } }) : h5(Tag, null, block.text ?? "")
     );
   } else if (replaceOriginal) {
     content = h5("div", { className: "dr-block-text dr-block-translation", "data-annotation-layer": "translation" }, h5(InlineTranslation, { text: translationText, record: mathRecord }));
@@ -20678,12 +20956,42 @@ function latexToMathML(latex) {
 }
 
 // client-src/region-crop.js
-function cropRegionCanvas(pageCanvas, initial, { masks = [], numberRect, fontSize = 10, pageWidth = 612, pageHeight = 792 } = {}) {
+var maxGrowthSteps = 4;
+var maxCanvasWidth = 2400;
+var growthPoints = (fontSize) => Math.max(2, fontSize * 0.6);
+function reachableMaskBounds({ cropRect, fontSize = 10, pageWidth = 612, pageHeight = 792 }) {
+  const pad2 = maxGrowthSteps * growthPoints(fontSize) + 4 * Math.max(1, pageWidth / maxCanvasWidth);
+  const x = pad2 / pageWidth, y = pad2 / pageHeight;
+  return {
+    left: cropRect.x - x,
+    top: cropRect.y - y,
+    right: cropRect.x + cropRect.w + x,
+    bottom: cropRect.y + cropRect.h + y
+  };
+}
+function reachableMasks(block, masks) {
+  const bounds2 = reachableMaskBounds(block);
+  return masks.filter((r2) => r2 && r2.x <= bounds2.right && r2.x + r2.w >= bounds2.left && r2.y <= bounds2.bottom && r2.y + r2.h >= bounds2.top);
+}
+var maskCache = /* @__PURE__ */ new WeakMap();
+var emptyMasks = [];
+function regionRenderInputs(block) {
+  const cropRect = block.cropRect ?? block.rect;
+  const allMasks = block.exclusionRects ?? emptyMasks;
+  const geometry = JSON.stringify([block.page, cropRect, block.cropYBounds, block.numberRect, block.fontSize, block.pageWidth, block.pageHeight]);
+  const cached = maskCache.get(block);
+  if (cached?.geometry === geometry && cached.allMasks === allMasks) return cached;
+  const masks = cropRect && allMasks.length ? reachableMasks({ ...block, cropRect }, allMasks) : allMasks;
+  const inputs = { geometry, allMasks, masks, key: geometry + "|" + JSON.stringify(masks) };
+  maskCache.set(block, inputs);
+  return inputs;
+}
+function cropRegionCanvas(pageCanvas, initial, { masks = [], numberRect, cropYBounds, fontSize = 10, pageWidth = 612, pageHeight = 792 } = {}) {
   const draw = (rect3) => {
     const sx = Math.max(0, Math.floor(rect3.x * pageCanvas.width)), sy = Math.max(0, Math.floor(rect3.y * pageCanvas.height));
     const sw = Math.min(pageCanvas.width - sx, Math.max(1, Math.ceil(rect3.w * pageCanvas.width))), sh = Math.min(pageCanvas.height - sy, Math.max(1, Math.ceil(rect3.h * pageCanvas.height)));
     const crop = document.createElement("canvas");
-    crop.width = Math.max(1, Math.min(2400, sw));
+    crop.width = Math.max(1, Math.min(maxCanvasWidth, sw));
     crop.height = Math.max(1, Math.round(sh * crop.width / sw));
     const context = crop.getContext("2d");
     if (!context) throw new Error("2D canvas unavailable");
@@ -20697,9 +21005,11 @@ function cropRegionCanvas(pageCanvas, initial, { masks = [], numberRect, fontSiz
     }
     return { crop, context };
   };
-  let rect2 = { ...initial }, frame;
-  const stepX = Math.max(2, fontSize * 0.6) / pageWidth, stepY = Math.max(2, fontSize * 0.6) / pageHeight;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  const [topLimit, bottomLimit] = cropYBounds ?? [0, 1];
+  const startY = Math.max(topLimit, initial.y);
+  let rect2 = { ...initial, y: startY, h: Math.min(bottomLimit, initial.y + initial.h) - startY }, frame;
+  const stepX = growthPoints(fontSize) / pageWidth, stepY = growthPoints(fontSize) / pageHeight;
+  for (let attempt = 0; attempt <= maxGrowthSteps; attempt++) {
     frame = draw(rect2);
     const { crop, context } = frame;
     const w = crop.width, h16 = crop.height, data = context.getImageData(0, 0, w, h16).data;
@@ -20717,16 +21027,16 @@ function cropRegionCanvas(pageCanvas, initial, { masks = [], numberRect, fontSiz
       }
     }
     const touch = counts.map((n) => n > 2);
-    if (!touch.some(Boolean) || attempt === 4) break;
+    if (!touch.some(Boolean) || attempt === maxGrowthSteps) break;
     const right = rect2.x + rect2.w, bottom = rect2.y + rect2.h;
-    const x = Math.max(0, rect2.x - (touch[2] ? stepX : 0)), y = Math.max(0, rect2.y - (touch[0] ? stepY : 0));
-    rect2 = { x, y, w: Math.min(1, right + (touch[3] ? stepX : 0)) - x, h: Math.min(1, bottom + (touch[1] ? stepY : 0)) - y };
+    const x = Math.max(0, rect2.x - (touch[2] ? stepX : 0)), y = Math.max(topLimit, rect2.y - (touch[0] ? stepY : 0));
+    rect2 = { x, y, w: Math.min(1, right + (touch[3] ? stepX : 0)) - x, h: Math.min(bottomLimit, bottom + (touch[1] ? stepY : 0)) - y };
   }
   return frame;
 }
 
 // client-src/source-anchors.js
-var EXCLUDE = ".dr-block-translation,.dr-highlight-layer,.dr-inline-tools";
+var EXCLUDE = '.dr-block-translation,[data-annotation-layer="translation"],.dr-highlight-layer,.dr-inline-tools';
 function resolveReadingAnchor(blocks, ui, progress) {
   const locator = ui?.locator === null ? null : ui?.locator ?? progress?.locator;
   if (!locator) return null;
@@ -20807,6 +21117,22 @@ function collectSourceSegments(root) {
   if (root) visit(root);
   return { segments, text: text2 };
 }
+function matchMathSpacing(text2, quote, segments) {
+  const formulas = segments.filter((segment) => segment.element);
+  if (!formulas.length) return null;
+  const offsets = (value) => Array.from(value.matchAll(/\S/g), (match) => match.index);
+  const actual = offsets(text2), wanted = offsets(quote);
+  if (!wanted.length) return null;
+  const haystack = text2.replace(/\s/g, ""), needle = quote.replace(/\s/g, "");
+  const at = haystack.indexOf(needle);
+  if (at < 0 || haystack.indexOf(needle, at + 1) >= 0) return null;
+  for (let i = 1; i < wanted.length; i++) {
+    const previous = actual[at + i - 1], current = actual[at + i];
+    if (current > previous + 1 === wanted[i] > wanted[i - 1] + 1) continue;
+    if (!formulas.some((span) => previous >= span.start && current < span.end)) return null;
+  }
+  return { start: actual[at], length: actual[at + wanted.length - 1] + 1 - actual[at] };
+}
 function sourcePoint(segments, offset, edge = "start") {
   const segment = segments.find((s) => offset >= s.start && (offset < s.end || offset === s.end && edge === "end")) ?? segments.at(-1);
   if (!segment) return null;
@@ -20814,6 +21140,29 @@ function sourcePoint(segments, offset, edge = "start") {
   const element = segment.element, parent = element.parentNode;
   const index = [...parent.childNodes].indexOf(element);
   return { node: parent, offset: index + (offset >= segment.end || edge === "end" && offset > segment.start ? 1 : 0) };
+}
+function searchHitRange(blockElement, hit) {
+  if (!blockElement || !hit?.match || blockElement.hasAttribute("data-region")) return null;
+  const root = hit.translated ? blockElement.querySelector('[data-annotation-layer="translation"]') : blockElement;
+  if (!root) return null;
+  const { segments, text: text2 } = collectSourceSegments(root);
+  let at = hit.start;
+  if (text2.slice(at, at + hit.match.length) !== hit.match) {
+    let active = -1;
+    for (let i = text2.indexOf(hit.match); i >= 0; i = text2.indexOf(hit.match, i + hit.match.length)) {
+      if (!text2.endsWith(hit.before, i) || !text2.startsWith(hit.after, i + hit.match.length)) continue;
+      if (active >= 0) return null;
+      active = i;
+    }
+    if (active < 0) return null;
+    at = active;
+  }
+  const start = sourcePoint(segments, at), end = sourcePoint(segments, at + hit.match.length, "end");
+  if (!start || !end) return null;
+  const range = root.ownerDocument.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset);
+  return range;
 }
 function sourceOffset(root, container, offset, edge = "start") {
   const { segments, text: text2 } = collectSourceSegments(root);
@@ -20927,19 +21276,8 @@ async function pageCanvasFor(pdf, pageNumber, docId) {
     tasks.delete(key);
   }
 }
-function pdfAssetsFor(api) {
-  const assetUrl = typeof api?.assetUrl === "function" ? api.assetUrl : (relative) => `/dsh-reader-assets/${String(relative).replace(/^\/+/, "")}`;
-  return {
-    moduleUrl: assetUrl("pdf/pdf.mjs"),
-    workerUrl: assetUrl("pdf/pdf.worker.mjs"),
-    cMapUrl: assetUrl("pdf/cmaps/"),
-    standardFontDataUrl: assetUrl("pdf/standard_fonts/")
-  };
-}
 function regionImageKey(docId, block, variant) {
-  const rect2 = block?.cropRect ?? block?.rect;
-  const key = rect2 ? `${Number(rect2.x).toFixed(5)},${Number(rect2.y).toFixed(5)},${Number(rect2.w).toFixed(5)},${Number(rect2.h).toFixed(5)}` : "none";
-  return `${docId}|${block.id}|${variant}|${key}|${JSON.stringify(block.numberRect ?? null)}|${JSON.stringify(block.exclusionRects ?? [])}`;
+  return `${docId}|${block.id}|${variant}|${regionRenderInputs(block).key}`;
 }
 async function renderRegionImage(pdf, block, variant, docId) {
   const key = regionImageKey(docId, block, variant);
@@ -20950,7 +21288,7 @@ async function renderRegionImage(pdf, block, variant, docId) {
   if (!hasRect && variant !== "page") throw new Error("missing region rectangle");
   const rect2 = hasRect ? rawRect : { x: 0, y: 0, w: 1, h: 1 };
   const canvas = await pageCanvasFor(pdf, pageNumber, docId);
-  const { crop, context } = cropRegionCanvas(canvas, rect2, { masks: block.exclusionRects ?? [], numberRect: variant === "formula" ? block.numberRect : void 0, fontSize: block.fontSize, pageWidth: block.pageWidth, pageHeight: block.pageHeight });
+  const { crop, context } = cropRegionCanvas(canvas, rect2, { masks: regionRenderInputs(block).masks, cropYBounds: block.cropYBounds, numberRect: variant === "formula" ? block.numberRect : void 0, fontSize: block.fontSize, pageWidth: block.pageWidth, pageHeight: block.pageHeight });
   let output = crop;
   try {
     const probe = context.getImageData(0, 0, crop.width, crop.height).data;
@@ -21066,7 +21404,7 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
   return h6(
     "div",
     {
-      className: clsx("dr-region", `dr-region-${variant}`),
+      className: clsx("dr-region", `dr-region-${variant}`, reader.activeSearchHit?.blockId === block.id && !reader.activeSearchHit.translated && "is-search-match"),
       ref: setRegionElement,
       "data-block-id": block.id,
       "data-region": variant,
@@ -21095,6 +21433,7 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
 function PdfReflow({ content, reader, t }) {
   const pages = import_react9.default.useMemo(() => tableReadingOrder(Array.isArray(content?.pages) ? content.pages.filter((page) => page && typeof page === "object") : []), [content]);
   const figurePages = import_react9.default.useMemo(() => new Set(Array.isArray(content?.figurePages) ? content.figurePages : []), [content]);
+  const inlinePageLinks = import_react9.default.useMemo(() => new Set((content?.pages ?? []).filter((page) => page.blocks?.some((block) => block.originalFigurePage)).map((page) => page.n)), [content]);
   const totalPages = Math.max(1, Number(content?.pageCount) || pages.length);
   const totalBlocks = import_react9.default.useMemo(() => pages.reduce((sum, page) => sum + (Array.isArray(page.blocks) ? page.blocks.length : 0), 0), [pages]);
   const [visibleBlocks, setVisibleBlocks] = import_react9.default.useState(() => {
@@ -21115,10 +21454,10 @@ function PdfReflow({ content, reader, t }) {
     let cancelled = false;
     let handle = null;
     setRegionPdfError(null);
-    openPdfUrl(api.fileUrl(docId, "original"), pdfAssetsFor(api)).then((opened) => {
+    acquireReadingPdf(api, docId).then((opened) => {
       handle = opened;
       if (cancelled) {
-        opened.destroy?.();
+        opened.release();
         return;
       }
       setRegionPdf(opened.pdf);
@@ -21127,10 +21466,7 @@ function PdfReflow({ content, reader, t }) {
     });
     return () => {
       cancelled = true;
-      try {
-        handle?.destroy?.();
-      } catch {
-      }
+      handle?.release();
       setRegionPdf(null);
     };
   }, [api, docId, hasRegions]);
@@ -21196,7 +21532,7 @@ function PdfReflow({ content, reader, t }) {
         "div",
         { key: entry.key, className: "dr-pdf-page-sep", role: "separator", "aria-label": t("reader.page", void 0, { page: entry.page, total: totalPages }) },
         h6("span", { className: "dr-pdf-page-sep-label" }, t("reader.page", void 0, { page: entry.page, total: totalPages })),
-        h6(
+        !inlinePageLinks.has(entry.page) && h6(
           "button",
           {
             type: "button",
@@ -21223,7 +21559,20 @@ function PdfReflow({ content, reader, t }) {
         reader,
         t,
         failed: regionPdfError !== null
-      }) : h6(ParagraphBlock, { key: entry.key, block: entry.block })
+      }) : entry.block.originalFigurePage ? h6(
+        import_react9.default.Fragment,
+        { key: entry.key },
+        h6("button", {
+          type: "button",
+          className: "dr-pdf-sep-btn is-figure",
+          title: t("reader.figurePageHint", "Open the figure in its original layout"),
+          onClick: () => {
+            reader.setMode?.("original");
+            reader.requestPage?.(entry.block.page);
+          }
+        }, h6(IconBook, { size: 12 }), `${t("reader.original", "Original")} \xB7 ${entry.block.page}`),
+        h6(ParagraphBlock, { block: entry.block })
+      ) : h6(ParagraphBlock, { key: entry.key, block: entry.block })
     ),
     view.hasMore ? h6("div", { key: "pdf-load-more", className: "dr-pdf-loadmore", ref: sentinelRef }, h6(Spinner, { size: 14 }), t("reader.loadingMore", "Loading more text\u2026")) : h6("div", { key: "pdf-end", className: "dr-pdf-loadmore" }, "\xB7")
   );
@@ -21246,7 +21595,6 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
   const pagesRef = import_react9.default.useRef(/* @__PURE__ */ new Map());
   const handleRef = import_react9.default.useRef(null);
   const zoomAnchor = import_react9.default.useRef(null);
-  const assets = import_react9.default.useMemo(() => pdfAssetsFor(api), [api]);
   const tRef = import_react9.default.useRef(t);
   tRef.current = t;
   import_react9.default.useEffect(() => {
@@ -21260,12 +21608,12 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
     (async () => {
       let handle = null;
       try {
-        handle = await openPdfUrl(api.fileUrl(docId, "original"), assets);
+        handle = await acquireReadingPdf(api, docId);
         const pdf = handle.pdf;
         const firstPage = await pdf.getPage(1);
         const viewport = firstPage.getViewport({ scale: 1 });
         if (cancelled) {
-          await handle.destroy();
+          handle.release();
           return;
         }
         handleRef.current = handle;
@@ -21279,12 +21627,7 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
           baseHeight: Number(viewport?.height) || 792
         });
       } catch (error) {
-        if (handle !== null) {
-          try {
-            await handle.destroy();
-          } catch {
-          }
-        }
+        handle?.release();
         if (!cancelled) setState({ status: "error", error: readErrorMessage(error), pdf: null, mod: null, pageCount: 0, baseWidth: 612, baseHeight: 792 });
       }
     })();
@@ -21292,15 +21635,9 @@ function PdfOriginal({ content, pageRequest, reader, t }) {
       cancelled = true;
       const handle = handleRef.current;
       handleRef.current = null;
-      if (handle !== null) {
-        try {
-          const pending = handle.destroy();
-          if (pending !== null && typeof pending?.catch === "function") pending.catch(() => void 0);
-        } catch {
-        }
-      }
+      handle?.release();
     };
-  }, [doc?.id, api, assets, attempt]);
+  }, [doc?.id, api, attempt]);
   import_react9.default.useLayoutEffect(() => {
     const element = rootRef.current;
     if (element === null) return void 0;
@@ -21768,30 +22105,42 @@ var PdfErrorBoundary = class extends import_react9.default.Component {
 
 // client-src/media-images.js
 function createMediaImages({ api, doc }) {
-  let opened = null, queue = Promise.resolve(), closed = false;
+  let opened = null, queue = Promise.resolve(), closed = false, openFailed = false;
   const tasks = /* @__PURE__ */ new Map();
-  const image = (entry) => {
+  const image = (entry, { retry = false } = {}) => {
     if (doc.format !== "pdf") return Promise.resolve(entry.block.image ?? entry.block.src ?? "");
     const key = regionImageKey(doc.id, entry.block, entry.block.kind);
-    if (tasks.has(key)) return tasks.get(key);
+    if (!retry && tasks.has(key)) return tasks.get(key);
     const task = queue.then(async () => {
       if (closed) throw new Error("Catalog closed");
-      opened ??= openPdfUrl(api.fileUrl(doc.id, "original"), { moduleUrl: api.assetUrl("pdf/pdf.mjs"), workerUrl: api.assetUrl("pdf/pdf.worker.mjs"), cMapUrl: api.assetUrl("pdf/cmaps/"), standardFontDataUrl: api.assetUrl("pdf/standard_fonts/") });
-      const handle = await opened;
+      if (retry && openFailed) {
+        opened = null;
+        openFailed = false;
+      }
+      opened ??= acquireReadingPdf(api, doc.id);
+      let handle;
+      try {
+        handle = await opened;
+      } catch (error) {
+        openFailed = true;
+        throw error;
+      }
       if (closed) throw new Error("Catalog closed");
       return renderRegionImage(handle.pdf, entry.block, entry.block.kind === "pageFigure" ? "page" : entry.block.kind, doc.id);
     });
     queue = task.catch(() => {
     });
     tasks.set(key, task);
-    task.catch(() => tasks.delete(key));
+    task.catch(() => {
+      if (tasks.get(key) === task) tasks.delete(key);
+    });
     return task;
   };
   return { image, dispose() {
     closed = true;
     queue.finally(async () => {
       if (opened) try {
-        await (await opened).destroy();
+        (await opened).release();
       } catch {
       }
     });
@@ -21799,23 +22148,70 @@ function createMediaImages({ api, doc }) {
 }
 
 // shared/document-search.js
-function findInBlocks(blocks, query, { entries, translated = false, limit = 80 } = {}) {
-  const needle = String(query ?? "").trim(), lower = needle.toLowerCase(), results = [];
-  if (!needle) return results;
-  for (const block of blocks) {
-    const entry = entries?.get?.(block.id), sources = [{ text: String(block.text ?? ""), translated: false }];
-    if (translated && entry?.status === "done") sources.push({ text: String(entry.text ?? "").replace(/⟦DSHMATH_[A-Z]+⟧/g, "\u3014\u516C\u5F0F\u3015"), translated: true });
-    for (const source of sources) {
-      const text2 = source.text, haystack = text2.toLowerCase();
-      let at = haystack.indexOf(lower);
-      while (at >= 0 && results.length < limit) {
-        results.push({ blockId: block.id, page: block.page, translated: source.translated, before: text2.slice(Math.max(0, at - 40), at), match: text2.slice(at, at + needle.length), after: text2.slice(at + needle.length, at + needle.length + 60) });
-        at = haystack.indexOf(lower, at + needle.length);
-      }
-      if (results.length >= limit) return results;
-    }
+var SEARCH_PAGE_SIZE = 80;
+function indexDocumentSearch(blocks, query, { entries, translated = false, inlineEntries } = {}) {
+  const needle = String(query ?? "").trim();
+  const groups = [];
+  let total = 0;
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  function add(block, text2, translated2) {
+    let count = 0;
+    while (pattern.exec(text2)) count++;
+    if (!count) return;
+    groups.push({ block, text: text2, translated: translated2, first: total, count });
+    total += count;
   }
-  return results;
+  if (needle) for (const block of blocks) {
+    add(block, String(block.text ?? ""), false);
+    const entry = translated && entries?.get?.(block.id);
+    if (entry?.status !== "done" || !entry.text) continue;
+    const saved = inlineEntries?.[block.id]?.record;
+    const record = saved?.enabled && saved.source === block.text && saved.maths ? saved : null;
+    if (entry.source && entry.source !== (record ? protectInlineMath(record) : block.text)) continue;
+    const segments = record && translatedMathSegments(entry.text, record);
+    const visible = segments ? segments.map((s) => s.type === "math" ? s.source : s.text).join("") : String(entry.text).replace(MATH_TOKEN_RE, "\u3014\u516C\u5F0F\u3015");
+    add(block, visible, true);
+  }
+  function slice(start = 0, limit = SEARCH_PAGE_SIZE) {
+    const end = Math.min(total, start + limit), results = [];
+    if (start >= end) return results;
+    for (const group of groups) {
+      if (group.first + group.count <= start) continue;
+      if (group.first >= end) break;
+      const { text: text2, block } = group;
+      let index = group.first;
+      pattern.lastIndex = 0;
+      let match;
+      while (index < end && (match = pattern.exec(text2))) {
+        if (index++ < start) continue;
+        const at = match.index, after = at + match[0].length;
+        results.push({
+          query: needle,
+          blockId: block.id,
+          page: block.page,
+          translated: group.translated,
+          start: at,
+          before: text2.slice(Math.max(0, at - 40), at),
+          match: match[0],
+          after: text2.slice(after, after + 60)
+        });
+      }
+    }
+    return results;
+  }
+  function positionOf(hit) {
+    if (!hit || hit.query !== needle) return -1;
+    const group = groups.find((g) => g.block.id === hit.blockId && g.translated === hit.translated);
+    if (!group || !group.text.endsWith(hit.before, hit.start) || !group.text.startsWith(hit.match + hit.after, hit.start)) return -1;
+    pattern.lastIndex = 0;
+    let index = group.first, match;
+    while ((match = pattern.exec(group.text)) && match.index <= hit.start) {
+      if (match.index === hit.start) return index;
+      index++;
+    }
+    return -1;
+  }
+  return { query: needle, total, slice, positionOf };
 }
 
 // client-src/content-epub.jsx
@@ -23713,6 +24109,7 @@ function pickNearest(candidates, wantedStart) {
 }
 function findQuoteMatch(text2, quote, wantedStart) {
   if (quote === "" || text2 === "") return null;
+  if (Number.isInteger(wantedStart) && wantedStart >= 0 && text2.startsWith(quote, wantedStart)) return { start: wantedStart, length: quote.length };
   const exact = [];
   let from = 0;
   while (exact.length < 64) {
@@ -23750,14 +24147,11 @@ function annotationRange(blockEl, annotation) {
   let start = -1;
   let length = 0;
   if (quote !== "") {
-    const match = findQuoteMatch(text2, quote, wantedStart);
-    if (match !== null) {
-      start = match.start;
-      length = match.length;
-    }
-  }
-  if (start < 0 && annotation.target?.layer === "translation" && quote) return null;
-  if (start < 0) {
+    const match = findQuoteMatch(text2, quote, wantedStart) ?? matchMathSpacing(text2, quote, segments);
+    if (!match) return null;
+    start = match.start;
+    length = match.length;
+  } else {
     const rawStart = Number.isFinite(wantedStart) ? Math.max(0, Math.trunc(wantedStart)) : 0;
     const rawEnd = Number.isFinite(Number(target.end)) ? Math.max(rawStart, Math.trunc(Number(target.end))) : rawStart + Math.max(1, quote.length);
     if (rawStart >= text2.length) return null;
@@ -24187,20 +24581,7 @@ function AnnotationsPanel({ tab }) {
     setEditingId(null);
     setDraft("");
   };
-  const exportNotes2 = () => {
-    try {
-      if (typeof reader.openExportMenu === "function") {
-        reader.openExportMenu("notes");
-        return;
-      }
-      if (typeof app?.actions?.exportDoc === "function") {
-        app.actions.exportDoc("notes");
-        return;
-      }
-      if (toast !== null) toast(translate2(t, "common.export", "Export"), "info");
-    } catch {
-    }
-  };
+  const exportNotes2 = () => app.actions.exportDoc("notes");
   const renderMeta = (annotation, withEdit) => {
     const time = timeOf(annotation);
     const page = pageOf(annotation);
@@ -24505,6 +24886,13 @@ function applyVisionLayout(content, result, { pageSummaries, bookmarkTargets } =
         asset.numberPlacedInImage = !asset.numberRect;
       }
       assets.push({ block: asset, region, position: target ? blocks.indexOf(target) : -1 });
+      if (Array.isArray(region.cropYBounds) && region.cropYBounds.length === 2) {
+        const [top, bottom] = region.cropYBounds;
+        asset.cropYBounds = [
+          top >= 0 && top <= rect2.y ? top : 0,
+          bottom <= 1 && bottom >= rect2.y + rect2.h ? bottom : 1
+        ];
+      }
       if (byId.has(region.captionId)) {
         byId.get(region.captionId).kind = "caption";
         captions++;
@@ -24528,7 +24916,8 @@ function applyVisionLayout(content, result, { pageSummaries, bookmarkTargets } =
         }
       }
       const otherIds = new Set(assets.filter((asset) => asset.block !== block).flatMap((asset) => asset.block.sourceIds));
-      block.exclusionRects = source.filter((item) => !ownedIds.has(item.id) && (excludedIds.has(item.id) || otherIds.has(item.id))).flatMap((item) => item.sourceRects?.length ? item.sourceRects : [rectOf(item)]).filter(Boolean).map((rect2) => ({ ...rect2 }));
+      const masks = source.filter((item) => !ownedIds.has(item.id) && (excludedIds.has(item.id) || otherIds.has(item.id))).flatMap((item) => item.sourceRects?.length ? item.sourceRects : [rectOf(item)]);
+      block.exclusionRects = reachableMasks(block, masks).map((rect2) => ({ ...rect2 }));
     }
     blocks = blocks.filter((block) => !consumed.has(block.id) && (!isImage(block) || !page.sourceBlocks));
     const headings = printedBookmarkHeadings(content.toc, page.n, source);
@@ -24683,6 +25072,24 @@ function inkBounds({ width, height, pixels }, [left, top, right, bottom], seed) 
     Math.max(...relevant.map((box) => box[3]))
   ];
 }
+function whitespaceDivider({ width, height, pixels }, left, right, top, bottom) {
+  const x0 = Math.max(0, Math.floor(left * width)), x1 = Math.min(width, Math.ceil(right * width));
+  let run = 0, longest = 0, middle;
+  for (let y = Math.ceil(top * height); y < Math.floor(bottom * height); y++) {
+    run++;
+    for (let x = x0; x < x1; x++) {
+      if (pixels[y * width + x]) {
+        run = 0;
+        break;
+      }
+    }
+    if (run > longest) {
+      longest = run;
+      middle = (y + 1 - run / 2) / height;
+    }
+  }
+  return longest >= 3 ? middle : void 0;
+}
 function runningRuleBottom({ width, height, pixels }, seedTop) {
   const rows = [];
   const end = Math.floor(Math.min(0.1, seedTop) * height);
@@ -24774,7 +25181,10 @@ function checkFigureGeometry(sourcePage, answer, ink) {
     }
     groups = groups.filter((group) => !reassigned.has(group) && group !== continuation?.group);
     if (continuation) groups = groups.map((group) => group === caption.group ? { ...group, ids: [...group.ids, ...continuation.group.ids] } : group);
-    replaced.set(anchor, { ...anchor, bbox, clipBox, candidateIds: [...candidateIds], number, afterBlockId: null });
+    const above = top > 0 ? whitespaceDivider(ink, left, right, top, bbox[1]) : void 0;
+    const below = whitespaceDivider(ink, left, right, bbox[3], capTop);
+    const cropYBounds = above !== void 0 || below !== void 0 ? [above ?? 0, below ?? 1] : void 0;
+    replaced.set(anchor, { ...anchor, bbox, clipBox, cropYBounds, candidateIds: [...candidateIds], number, afterBlockId: null });
   }
   if (!replaced.size) return answer;
   return {
@@ -25237,6 +25647,41 @@ function semanticItems(page) {
   }
   return result.filter((item) => rect(item.bbox)).map((item) => ({ ...item, rect: rect(item.bbox), ids: [] }));
 }
+function placeUnassignedText(groups, unknown, source, regions, firstParsedY) {
+  if (!unknown.length) return groups;
+  const missing = new Set(unknown.map((b) => b.id));
+  const owners = new Map(groups.flatMap((group, index) => group.ids.map((id) => [id, index])));
+  const insertions = /* @__PURE__ */ new Map(), leading = [], trailing = [];
+  for (let i = 0; i < source.length; i++) {
+    if (!missing.has(source[i].id)) continue;
+    const start = i;
+    while (i + 1 < source.length && missing.has(source[i + 1].id)) i++;
+    const lines = source.slice(start, i + 1);
+    const prev = source[start - 1], next = source[i + 1];
+    const a = owners.get(prev?.id), b = owners.get(next?.id);
+    let destination;
+    if (a !== void 0 && b === a + 1 && groups[a].ids.at(-1) === prev.id && groups[b].ids[0] === next.id && groups[a].kind !== "artifact" && groups[b].kind !== "artifact") {
+      const boxes = [prev, ...lines, next].map(rectOf2);
+      const inOrder = boxes.every((box, n) => {
+        if (!box) return false;
+        if (!n) return true;
+        const last = boxes[n - 1], dy = box.y + box.h / 2 - last.y - last.h / 2;
+        return dy >= 3e-3 && dy <= Math.max(last.h, box.h) * 3 + 0.01;
+      });
+      const sameColumn = inOrder && Math.min(...boxes.map((r2) => r2.x + r2.w)) - Math.max(...boxes.map((r2) => r2.x)) > 0.35 * Math.min(...boxes.map((r2) => r2.w));
+      if (sameColumn && !regions.some((region) => lines.some((line) => near(rectOf2(line), rect(region.bbox))))) {
+        if (!insertions.has(b)) insertions.set(b, []);
+        destination = insertions.get(b);
+      }
+    }
+    for (const line of lines) {
+      const box = rectOf2(line);
+      const output = destination ?? (box && box.y + box.h <= firstParsedY ? leading : trailing);
+      output.push({ ids: [line.id], kind: "paragraph", unassigned: true });
+    }
+  }
+  return [...leading, ...groups.flatMap((g, n) => [...insertions.get(n) ?? [], g]), ...trailing];
+}
 function mineruPageLayout(sourcePage, parsedPage) {
   const items = semanticItems(parsedPage);
   let source = sourcePage.sourceBlocks ?? sourcePage.visionSourceBlocks ?? sourcePage.blocks ?? [];
@@ -25321,17 +25766,11 @@ function mineruPageLayout(sourcePage, parsedPage) {
     }
   }
   const firstParsedY = supplements.length ? Math.min(...items.map((item) => item.rect.y)) : -Infinity;
-  const leading = [];
-  for (const block of unknown) {
-    const box = rectOf2(block);
-    const list = box && box.y + box.h <= firstParsedY ? leading : textBlocks;
-    list.push({ ids: [block.id], kind: "paragraph", unassigned: true });
-  }
-  textBlocks.unshift(...leading);
-  const owned = [...regions.flatMap((r2) => r2.candidateIds), ...textBlocks.flatMap((g) => g.ids)];
+  const orderedText = placeUnassignedText(textBlocks, unknown, source, regions, firstParsedY);
+  const owned = [...regions.flatMap((r2) => r2.candidateIds), ...orderedText.flatMap((g) => g.ids)];
   if (owned.length !== source.length || new Set(owned).size !== source.length) throw new Error("MinerU source ownership is incomplete or ambiguous");
   const ocr = fullScan || supplements.length > 0;
-  return { n: sourcePage.n, regions, textBlocks, bodyTailSourceId, paragraphs: [], captionFixes: [], source: "mineru", sourceBlocks: ocr || previousMixed ? source : void 0, ocr, anchoredCharacters: totalChars - missingChars, sourceCharacters: totalChars };
+  return { n: sourcePage.n, regions, textBlocks: orderedText, bodyTailSourceId, paragraphs: [], captionFixes: [], source: "mineru", sourceBlocks: ocr || previousMixed ? source : void 0, ocr, anchoredCharacters: totalChars - missingChars, sourceCharacters: totalChars };
 }
 function mineruLayout(content, middle, { cached = false, tier = "standard" } = {}) {
   if (!middle || !Array.isArray(middle.pages)) throw new Error("MinerU returned an unsupported middle JSON schema");
@@ -25377,6 +25816,61 @@ function blockBox(block) {
 var isNumberedReference = (text2) => startsWithMediaLabel(text2) && !captionLabel(text2);
 var groupText = (group, byId) => group.ids.map((id) => byId.get(id)?.text ?? "").join(" ").trim();
 var groupBox = (group, byId) => envelope(group.ids.map((id) => byId.get(id)).filter(Boolean).map(blockBox).filter(Boolean));
+function tableHeaderRows(region, byId) {
+  const cells = (region.candidateIds ?? []).map((id) => byId.get(id)).filter(Boolean).map((block) => ({ text: String(block.text ?? "").normalize("NFKC").trim(), box: blockBox(block) })).filter((cell) => cell.text && cell.box).sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+  const rows = [];
+  for (const cell of cells) {
+    const last = rows.at(-1)?.[0]?.box;
+    if (!last || cell.box[1] - last[1] > 0.45 * (last[3] - last[1])) {
+      if (rows.length === 2) break;
+      rows.push([]);
+    }
+    rows.at(-1).push(cell);
+  }
+  return rows.map((row) => row.sort((a, b) => a.box[0] - b.box[0]));
+}
+function reuniteTableSections(answer, source, byId) {
+  const tables = answer.regions.filter((r2) => r2.kind === "table" && r2.renderAs !== "text" && validBox(r2.bbox));
+  if (tables.length < 2) return answer;
+  const labels = new Map((answer.textBlocks ?? []).filter((g) => g.kind === "caption").flatMap((g) => g.ids.map((id) => [id, g])));
+  const stem = (text2) => new RegExp("^(.*\\p{L}.*?)[\\s#._(-]+(?:\\d+|[A-Z])\\)?$", "u").exec(text2)?.[1]?.toLowerCase();
+  const changes = /* @__PURE__ */ new Map(), absorbed = /* @__PURE__ */ new Set();
+  for (const part of tables.sort((a, b) => a.bbox[1] - b.bbox[1])) {
+    const group = labels.get(part.captionId);
+    if (!group || group.ids.length !== 1 || part.number) continue;
+    const name = groupText(group, byId), key = stem(name), label = groupBox(group, byId);
+    if (!key || !label || startsWithMediaLabel(name)) continue;
+    const [columns] = tableHeaderRows(part, byId);
+    if (!columns || columns.length < 3 || columns.filter((cell) => new RegExp("\\p{L}", "u").test(cell.text)).length < 2) continue;
+    const candidates = tables.filter((other) => {
+      const head2 = changes.get(other) ?? other;
+      const caption = labels.get(head2.captionId);
+      if (other === part || !caption || captionLabel(groupText(caption, byId))?.kind !== "table") return false;
+      const a = head2.bbox, b = part.bbox, height = label[3] - label[1];
+      if (Math.abs(a[0] - b[0]) > 0.018 || Math.abs(a[2] - b[2]) > 0.018 || b[1] < a[3] - 3e-3 || b[1] - a[3] > height * 2.5 + 5e-3 || label[1] < a[3] - 6e-3 || label[3] > b[1] + 6e-3) return false;
+      const [names, headers] = tableHeaderRows(head2, byId), first = names?.[0];
+      if (names?.length !== 1 || stem(first.text) !== key || first.text === name || Math.abs((first.box[0] + first.box[2] - label[0] - label[2]) / 2) > 0.025 || headers?.length !== columns.length || !headers.every((cell, i) => cell.text === columns[i].text && Math.abs(cell.box[0] - columns[i].box[0]) <= 0.015)) return false;
+      const allowed = /* @__PURE__ */ new Set([...head2.candidateIds, ...part.candidateIds, ...group.ids]);
+      return !source.some((block) => {
+        if (allowed.has(block.id) || !block.text?.trim()) return false;
+        const box = blockBox(block);
+        return box && (box[1] + box[3]) / 2 > a[3] && (box[1] + box[3]) / 2 < b[1] && overlap3(a[0], a[2], box[0], box[2]) > 0;
+      }) && !answer.regions.some((r2) => r2 !== other && r2 !== part && validBox(r2.bbox) && (r2.bbox[1] + r2.bbox[3]) / 2 > a[3] && (r2.bbox[1] + r2.bbox[3]) / 2 < b[1] && overlap3(a[0], a[2], r2.bbox[0], r2.bbox[2]) > 0);
+    });
+    if (candidates.length !== 1) continue;
+    const owner = candidates[0], head = changes.get(owner) ?? owner;
+    changes.set(owner, { ...head, bbox: envelope([head.bbox, label, part.bbox]), candidateIds: [.../* @__PURE__ */ new Set([...head.candidateIds, ...group.ids, ...part.candidateIds])] });
+    changes.set(part, null);
+    absorbed.add(part.captionId);
+  }
+  if (!changes.size) return answer;
+  return {
+    ...answer,
+    regions: answer.regions.flatMap((r2) => changes.has(r2) ? changes.get(r2) ?? [] : r2),
+    textBlocks: answer.textBlocks.filter((g) => !g.ids.every((id) => absorbed.has(id))),
+    captionFixes: answer.captionFixes?.filter((fix) => !absorbed.has(fix.id))
+  };
+}
 function splitCaptionGroups(groups, blocks) {
   return groups.flatMap((group) => {
     if (group.kind !== "caption") return [group];
@@ -25562,7 +26056,7 @@ function mergePanels(panels, caption, captions, answer, source) {
     const box = blockBox(block);
     if (box && intersection(bbox, box) > 0.2 * area3(box) && (block.text?.length ?? 0) > 16) return null;
   }
-  return { ...panels[0], bbox, clipBox: void 0, candidateIds: [...owned] };
+  return { ...panels[0], bbox, clipBox: void 0, cropYBounds: void 0, candidateIds: [...owned] };
 }
 function neighboringPanels(a, b) {
   const width = Math.min(a[2] - a[0], b[2] - b[0]);
@@ -25645,6 +26139,7 @@ function constrainMediaCaptions(page, answer, ink, linkedTables = /* @__PURE__ *
     textBlocks: splitCaptionGroups(answer.textBlocks ?? [], byId).map((group) => group.kind === "caption" && referenceIds.has(group.ids[0]) ? { ...group, kind: "paragraph", captionKind: void 0 } : group),
     captionFixes: (answer.captionFixes ?? []).map((fix) => referenceIds.has(fix.id) ? { ...fix, kind: "paragraph" } : fix)
   };
+  answer = reuniteTableSections(answer, source, byId);
   const captions = readCaptions(source, answer);
   const proposed = matchCaptions(answer.regions, captions, answer, source);
   const prepared = { ...answer, regions: answer.regions.map((region) => {
@@ -25654,6 +26149,27 @@ function constrainMediaCaptions(page, answer, ink, linkedTables = /* @__PURE__ *
   }) };
   const checked2 = checkFigureGeometry(page, ink ? prepareFigurePanels(prepared, captions, source) : prepared, ink);
   return pairCheckedMedia(page, checked2, linkedTables);
+}
+function figureLegendLabels(checked2, captions, verified, source) {
+  const byId = new Map(source.map((block) => [block.id, block]));
+  const candidates = /* @__PURE__ */ new Map(), absorbed = /* @__PURE__ */ new Map();
+  for (const caption of captions) {
+    const box = caption.bbox;
+    if (caption.label || caption.kind !== "figure" || !box || caption.ids.length !== 1 || caption.group?.ids.length !== 1) continue;
+    const text2 = byId.get(caption.ids[0])?.text?.trim() ?? "";
+    if (!text2 || text2.length > 60 || /[.!?。！？]$/u.test(text2)) continue;
+    const owners = checked2.regions.filter((r2) => isMedia(r2) && validBox(r2.bbox) && intersection(box, r2.bbox) >= 0.995 * area3(box));
+    const region = owners[0];
+    if (owners.length !== 1 || !region.clipBox || !isFigure2(region) || !verified.get(region)?.label) continue;
+    if (!candidates.has(region)) candidates.set(region, []);
+    candidates.get(region).push(caption);
+  }
+  for (const [region, labels] of candidates) {
+    const row = labels.filter(({ bbox: a }) => labels.some(({ bbox: b }) => a !== b && overlap3(a[1], a[3], b[1], b[3]) >= 0.6 * Math.min(a[3] - a[1], b[3] - b[1]) && (a[2] < b[0] || b[2] < a[0])));
+    const aligned = labels.filter(({ bbox: a }) => row.some(({ bbox: b }) => a === b || Math.abs(a[0] - b[0]) <= 0.012 && Math.max(a[1] - b[3], b[1] - a[3]) <= 0.8 * Math.max(a[3] - a[1], b[3] - b[1])));
+    if (aligned.length) absorbed.set(region, aligned.flatMap((c2) => c2.ids));
+  }
+  return absorbed;
 }
 function pairCheckedMedia(page, checked2, linkedTables) {
   const source = checked2.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks ?? [];
@@ -25671,12 +26187,21 @@ function pairCheckedMedia(page, checked2, linkedTables) {
     if (!matches.has(caption)) matches.set(caption, []);
     matches.get(caption).push(region);
   }
-  const missing = captions.find((caption) => caption.explicit && ["figure", "table"].includes(caption.kind) && !matches.has(caption));
+  const unmatched = captions.filter((caption) => caption.explicit && ["figure", "table"].includes(caption.kind) && !matches.has(caption));
+  const legends = unmatched.length ? figureLegendLabels(checked2, unmatched, verified, source) : /* @__PURE__ */ new Map();
+  const legendIds = new Set([...legends.values()].flat());
+  const missing = unmatched.find((caption) => !legendIds.has(caption.ids[0]));
   if (missing) return { ...checked2, error: `Cannot verify the ${missing.kind} for its caption${missing.label ? " " + missing.label.number : ""}`, original: true };
   for (const [caption, panels] of matches) {
     const region = mergePanels(panels, caption, captions, checked2, source);
     if (!region) return { ...checked2, error: "Several visual regions compete for one caption", original: true };
-    paired.set(panels[0], { ...region, captionId: caption.ids[0], number: caption.label?.number ?? region.number });
+    const extra = panels.flatMap((panel) => legends.get(panel) ?? []);
+    paired.set(panels[0], {
+      ...region,
+      ...extra.length ? { candidateIds: [.../* @__PURE__ */ new Set([...region.candidateIds ?? [], ...extra])] } : {},
+      captionId: caption.ids[0],
+      number: caption.label?.number ?? region.number
+    });
     for (const panel of panels.slice(1)) paired.set(panel, null);
   }
   if (!paired.size) return { ...checked2, mediaContract: true };
@@ -25690,6 +26215,7 @@ function pairCheckedMedia(page, checked2, linkedTables) {
   const positions = new Map(source.map(({ id }, index) => [id, index]));
   const ungrouped = [...matches.keys()].filter((caption) => !caption.group).sort((a, b) => positions.get(a.ids[0]) - positions.get(b.ids[0]));
   for (const group of checked2.textBlocks ?? []) {
+    if (group.ids.every((id) => legendIds.has(id))) continue;
     const first = positions.get(group.ids[0]);
     while (ungrouped.length && positions.get(ungrouped[0].ids[0]) < first) place(ungrouped.shift());
     if (group.ids.every((id) => !owner.has(id))) {
@@ -25715,7 +26241,7 @@ function pairCheckedMedia(page, checked2, linkedTables) {
     mediaContract: true,
     textBlocks: groups,
     paragraphs: (checked2.paragraphs ?? []).map((ids) => ids.filter((id) => !owner.has(id))).filter((ids) => ids.length),
-    captionFixes: (checked2.captionFixes ?? []).filter(({ id }) => !owner.has(id)),
+    captionFixes: (checked2.captionFixes ?? []).filter(({ id }) => !owner.has(id) && !legendIds.has(id)),
     regions: checked2.regions.map((region) => paired.has(region) ? paired.get(region) : region).filter(Boolean).map((region) => ({ ...region, candidateIds: (region.candidateIds ?? []).filter((id) => !owner.has(id)) }))
   };
 }
@@ -26379,6 +26905,7 @@ var h10 = import_react18.default.createElement;
 var MAX_CONTEXT_CHARS = 48e3;
 function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAnnotation, updateAnnotation, removeAnnotation, session }) {
   const { api, t, state, actions, diag } = useApp();
+  const titleCandidate = import_react18.default.useMemo(() => savedPdfTitleCandidate(doc, content), [doc?.id, doc?.format, doc?.source, doc?.titleEdited, doc?.title, content]);
   const settings = state.settings;
   const translationRef = settings.ai.active?.translate;
   const translationScope = translationEngineScope(translationRef?.providerId, settings.ai.translate);
@@ -26419,7 +26946,9 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
   const [searchQuery, setSearchQuery] = import_react18.default.useState(session?.ui.searchQuery ?? "");
   const searchInputRef = import_react18.default.useRef(null);
   const [searchFocus, setSearchFocus] = import_react18.default.useState(0);
-  const [searchResults, setSearchResults] = import_react18.default.useState([]);
+  const [searchResults, setSearchResults] = import_react18.default.useState(null);
+  const [selectedHit, setSelectedHit] = import_react18.default.useState(session?.ui.selectedHit ?? null);
+  const [searchPage, setSearchPage] = import_react18.default.useState(session?.ui.searchPage ?? 0);
   const [searching, setSearching] = import_react18.default.useState(false);
   const [appearOpen, setAppearOpen] = import_react18.default.useState(false);
   const [exportOpen, setExportOpen] = import_react18.default.useState(false);
@@ -26428,6 +26957,12 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
   const [askRequest, setAskRequest] = import_react18.default.useState(null);
   const [pageRequest, setPageRequest] = import_react18.default.useState(null);
   const [reflowRequest, setReflowRequest] = import_react18.default.useState(null);
+  const editSearch = (value) => {
+    setSearchQuery(value);
+    setSearchPage(0);
+    setSelectedHit(null);
+    setReflowRequest((current) => current?.hit ? null : current);
+  };
   const [summaryGenerating, setSummaryGenerating] = import_react18.default.useState(false);
   const [summaryError, setSummaryError] = import_react18.default.useState(null);
   const summaryController = import_react18.default.useRef(null);
@@ -26559,8 +27094,8 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
     };
   }, [translate4]);
   import_react18.default.useLayoutEffect(() => {
-    if (session) Object.assign(session.ui, { mode, searchQuery, leftTab, leftOpen, aiOpen, askSource });
-  }, [session, mode, searchQuery, leftTab, leftOpen, aiOpen, askSource]);
+    if (session) Object.assign(session.ui, { mode, searchQuery, searchPage, selectedHit, leftTab, leftOpen, aiOpen, askSource });
+  }, [session, mode, searchQuery, searchPage, selectedHit, leftTab, leftOpen, aiOpen, askSource]);
   import_react18.default.useEffect(() => {
     const onFind = (event) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || String(event.key).toLowerCase() !== "f" || event.isComposing) return;
@@ -26584,7 +27119,6 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
     if (translate4 === null) return;
     try {
       translate4.setBlocks?.(translationBlocks);
-      translate4.restoreCached?.().catch(() => void 0);
     } catch {
     }
   }, [translationBlocks, translate4]);
@@ -26597,6 +27131,9 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
     } catch {
     }
   }, [translate4, settings.ai.targetLang, settings.ai.translate?.mode, translationRef?.providerId, translationRef?.model, translationScope]);
+  import_react18.default.useEffect(() => {
+    translate4?.restoreCached?.().catch(() => void 0);
+  }, [translate4, translationBlocks, settings.ai.targetLang, translationRef?.providerId, translationRef?.model, translationScope]);
   const translateEnabled = import_react18.default.useSyncExternalStore(
     import_react18.default.useCallback((callback) => translate4?.subscribe ? translate4.subscribe(callback) : () => void 0, [translate4]),
     import_react18.default.useCallback(() => translate4?.enabled === true, [translate4]),
@@ -26639,11 +27176,13 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
       const element = getBlockEl(blockId);
       const root = scrollRootRef.current;
       if (element === null || root === null) return false;
-      const targetTop = Math.max(0, root.scrollTop + element.getBoundingClientRect().top - root.getBoundingClientRect().top - (options.offset ?? 84));
+      const match = options.hit && searchHitRange(element, options.hit);
+      const rect2 = match?.getBoundingClientRect() ?? element.getBoundingClientRect();
+      const targetTop = Math.max(0, root.scrollTop + rect2.top - root.getBoundingClientRect().top - (options.offset ?? 84));
       if (Math.abs(root.scrollTop - targetTop) >= 1) {
         root.scrollTo({ top: targetTop, behavior: options.instant === true ? "instant" : "smooth" });
       }
-      if (options.highlight !== false) {
+      if (options.highlight !== false && !(match && globalThis.CSS?.highlights)) {
         element.classList.add("dr-flash");
         window.setTimeout(() => element.classList.remove("dr-flash"), 1300);
       }
@@ -26654,10 +27193,11 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
   const jumpTo = import_react18.default.useCallback(
     (target) => {
       if (target === null || target === void 0) return;
+      setSelectedHit(target.hit ?? null);
       if (typeof target.blockId === "string" && target.blockId !== "") {
         setMode("reflow");
         setRestored(true);
-        setReflowRequest({ blockId: target.blockId, offset: 84, nonce: Date.now() });
+        setReflowRequest({ blockId: target.blockId, hit: target.hit, offset: 84, nonce: Date.now() });
         return;
       }
       if (typeof target.page === "number") {
@@ -26667,6 +27207,27 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
     },
     [scrollToBlock]
   );
+  const selectedPosition = import_react18.default.useMemo(() => searchResults?.query === searchQuery.trim() ? searchResults.positionOf(selectedHit) : -1, [searchResults, searchQuery, selectedHit]);
+  const activeSearchHit = leftOpen && leftTab === "search" && mode === "reflow" && selectedPosition >= 0 ? selectedHit : null;
+  import_react18.default.useLayoutEffect(() => {
+    const registry = globalThis.CSS?.highlights;
+    if (!activeSearchHit || !registry || !globalThis.Highlight) return;
+    const highlight = new Highlight();
+    const paint = () => {
+      const range = searchHitRange(getBlockEl(activeSearchHit.blockId), activeSearchHit);
+      highlight.clear();
+      if (range) {
+        highlight.add(range);
+        registry.set("paperhub-search-match", highlight);
+      }
+    };
+    const unsubscribe = onLayoutChange(paint);
+    paint();
+    return () => {
+      unsubscribe();
+      if (registry.get("paperhub-search-match") === highlight) registry.delete("paperhub-search-match");
+    };
+  }, [activeSearchHit, getBlockEl, onLayoutChange, translateEnabled, inlineMath.entries]);
   const highlightedRequest = import_react18.default.useRef(null);
   import_react18.default.useLayoutEffect(() => {
     if (!reflowRequest) return;
@@ -26674,7 +27235,7 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
     const align = () => {
       if (stopped) return;
       const highlight = reflowRequest.highlight !== false && highlightedRequest.current !== reflowRequest;
-      if (scrollToBlock(reflowRequest.blockId, { instant: true, offset: reflowRequest.offset ?? 84, highlight }) && highlight) {
+      if (scrollToBlock(reflowRequest.blockId, { instant: true, offset: reflowRequest.offset ?? 84, hit: reflowRequest.hit, highlight }) && highlight) {
         highlightedRequest.current = reflowRequest;
       }
     };
@@ -26875,17 +27436,17 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
   const runSearch = import_react18.default.useCallback(async (query) => {
     const needle = String(query ?? "").trim();
     if (needle === "") {
-      setSearchResults([]);
+      setSearchResults(null);
       return;
     }
     setSearching(true);
     try {
-      const results = findInBlocks(blocks, needle, { entries: translate4?.entries, translated: translateEnabled });
+      const results = indexDocumentSearch(blocks, needle, { entries: translate4?.entries, translated: translateEnabled, inlineEntries: inlineMath.entries });
       setSearchResults(results);
     } finally {
       setSearching(false);
     }
-  }, [blocks, translate4, translateEnabled]);
+  }, [blocks, translate4, translateEnabled, inlineMath.entries]);
   const searchDebounced = import_react18.default.useMemo(() => debounce((value) => runSearch(value), 220), [runSearch]);
   import_react18.default.useEffect(() => {
     searchDebounced(searchQuery);
@@ -27197,7 +27758,6 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
     },
     [actions, leftOpen]
   );
-  const openExportMenu = import_react18.default.useCallback(() => setExportOpen(true), []);
   import_react18.default.useEffect(() => {
     const onKeyDown = (event) => {
       const target = event.target;
@@ -27275,12 +27835,12 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
       scrollRoot,
       contentRoot,
       search: runSearch,
+      activeSearchHit,
       searchQuery,
       setSearchQuery,
       searchResults,
       searching,
       openAi,
-      openExportMenu,
       toggleLeftPanel,
       toggleAiPanel,
       buildContext,
@@ -27318,7 +27878,6 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
       moveBy,
       onLayoutChange,
       openAi,
-      openExportMenu,
       pageRequest,
       reflowRequest,
       percent,
@@ -27328,6 +27887,7 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
       scrollRoot,
       scrollToBlock,
       searchQuery,
+      activeSearchHit,
       searchResults,
       searching,
       selection,
@@ -27546,6 +28106,15 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
                 setExportOpen(false);
                 actions.exportDoc("original");
               } }, t("reader.export.original", "Download original file")),
+              titleCandidate && h10(MenuItem, { icon: h10(IconBook, { size: 14 }), onClick: async () => {
+                setExportOpen(false);
+                if (!await actions.saveDocPatch({ title: titleCandidate })) actions.toast(t("reader.titleSaveError", "Could not save the title."), "error");
+              } }, h10(
+                "span",
+                { style: { minWidth: 0 }, title: titleCandidate },
+                t("reader.adoptTitle", "Use printed title"),
+                h10("small", { style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, titleCandidate)
+              )),
               doc?.format === "pdf" ? h10(MenuItem, { icon: h10(IconSpark, { size: 14 }), disabled: !!inlineMath.batch, onClick: () => {
                 setExportOpen(false);
                 actions.rerunVisionLayout?.();
@@ -27577,7 +28146,25 @@ function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAn
             h10(
               "div",
               { className: "dr-leftpanel-body" },
-              leftTab === "toc" ? h10(TocPanel, { toc, format: content?.kind, activeSection, onJump: (entry) => jumpTo({ blockId: entry.blockId }), t }) : leftTab === "media" ? h10(MediaPanel) : leftTab === "focus" || leftTab === "highlights" ? h10(AnnotationsPanel, { tab: leftTab }) : h10(SearchPanel, { t, query: searchQuery, setQuery: setSearchQuery, results: searchResults, searching, onJump: (blockId) => jumpTo({ blockId }), toc, blocks, inputRef: searchInputRef })
+              leftTab === "toc" ? h10(TocPanel, { toc, format: content?.kind, activeSection, onJump: (entry) => jumpTo({ blockId: entry.blockId }), t }) : leftTab === "media" ? h10(MediaPanel) : leftTab === "focus" || leftTab === "highlights" ? h10(AnnotationsPanel, { tab: leftTab }) : h10(SearchPanel, {
+                t,
+                query: searchQuery,
+                setQuery: editSearch,
+                results: searchResults,
+                searching,
+                selected: selectedPosition,
+                searchPage,
+                onPage: (page) => {
+                  setSearchPage(page);
+                  setSelectedHit(null);
+                  setReflowRequest((current) => current?.hit ? null : current);
+                },
+                onJump: (hit) => jumpTo({ blockId: hit.blockId, hit }),
+                toc,
+                blocks,
+                media,
+                inputRef: searchInputRef
+              })
             )
           ),
           h10("div", {
@@ -27751,67 +28338,90 @@ function TocPanel({ toc, format, activeSection, onJump, t }) {
     })
   );
 }
-function SearchPanel({ t, query, setQuery, results, searching, onJump, toc, blocks, inputRef }) {
-  const [selected, setSelected] = import_react18.default.useState(-1);
-  import_react18.default.useEffect(() => setSelected(-1), [query]);
+function SearchPanel({ t, query, setQuery, results, searching, selected, searchPage, onPage, onJump, toc, blocks, media, inputRef }) {
+  const index = results?.query === query.trim() ? results : null;
+  const total = index?.total ?? 0;
+  const lastPage = Math.max(0, Math.ceil(total / SEARCH_PAGE_SIZE) - 1);
+  const page = selected >= 0 ? Math.floor(selected / SEARCH_PAGE_SIZE) : Math.min(searchPage, lastPage);
+  const first = page * SEARCH_PAGE_SIZE;
+  const hits = import_react18.default.useMemo(() => index?.slice(first) ?? [], [index, first]);
+  const headerRef = import_react18.default.useRef(null), currentRef = import_react18.default.useRef(null);
+  import_react18.default.useLayoutEffect(() => {
+    const panel = headerRef.current?.closest(".dr-leftpanel-body");
+    if (!panel) return;
+    const row = currentRef.current;
+    if (!row) {
+      panel.scrollTop = 0;
+      return;
+    }
+    const rect2 = row.getBoundingClientRect(), top = headerRef.current.getBoundingClientRect().bottom;
+    const bottom = panel.getBoundingClientRect().bottom;
+    if (rect2.top < top) panel.scrollTop += rect2.top - top;
+    else if (rect2.bottom > bottom) panel.scrollTop += rect2.bottom - bottom;
+  }, [selected, first, query]);
+  const navigate = (event) => {
+    if (event.key !== "Enter" || event.isComposing || !total) return;
+    event.preventDefault();
+    const next = selected < 0 ? event.shiftKey ? (first - 1 + total) % total : first : (selected + (event.shiftKey ? -1 : 1) + total) % total;
+    onJump(hits[next - first] ?? index.slice(next, 1)[0]);
+  };
   const blockLabels = import_react18.default.useMemo(() => {
+    const headings = new Map(toc.map((entry) => [entry.blockId, entry.title]));
     const labels = /* @__PURE__ */ new Map();
-    for (const entry of toc) {
-      if (typeof entry.blockId !== "string") continue;
-      labels.set(entry.blockId, entry.title);
+    let heading = "";
+    for (const block of blocks) {
+      if (headings.has(block.id)) heading = headings.get(block.id);
+      labels.set(block.id, heading);
     }
     return labels;
-  }, [toc]);
-  const labelFor2 = import_react18.default.useCallback(
-    (blockId) => {
-      if (blockLabels.has(blockId)) return blockLabels.get(blockId);
-      const index = blocks.findIndex((block) => block.id === blockId);
-      if (index >= 0) {
-        for (let cursor = index; cursor >= 0; cursor--) {
-          const found = blockLabels.get(blocks[cursor]?.id);
-          if (found !== void 0) return found;
-        }
-      }
-      return "";
-    },
-    [blockLabels, blocks]
-  );
+  }, [toc, blocks]);
+  const mediaLabels = import_react18.default.useMemo(() => new Map(media.map((entry) => [
+    entry.id,
+    [t(`media.${entry.kind}`, entry.kind), entry.number].filter(Boolean).join(" ")
+  ])), [media, t]);
   return h10(
     "div",
     { style: { padding: "4px 4px" } },
-    h10(Input, {
-      ref: inputRef,
-      "aria-label": t("reader.search.placeholder", "Search in document\u2026"),
-      value: query,
-      onKeyDown: (event) => {
-        if (event.key === "Enter" && results.length) {
-          event.preventDefault();
-          const next = selected < 0 ? event.shiftKey ? results.length - 1 : 0 : (selected + (event.shiftKey ? -1 : 1) + results.length) % results.length;
-          setSelected(next);
-          onJump(results[next].blockId);
-        }
-      },
-      onChange: (event) => setQuery(event.target.value),
-      placeholder: t("reader.search.placeholder", "Search in document\u2026"),
-      leadIcon: h10(IconSearch, { size: 14 })
-    }),
     h10(
       "div",
-      { style: { fontSize: 11.5, color: "var(--dr-paper-muted)", padding: "8px 4px 4px" } },
-      searching ? t("common.loading", "Loading\u2026") : query.trim() === "" ? "" : results.length === 0 ? t("reader.search.noResults", "No matches") : results.length >= 80 ? t("reader.search.limited", "First 80 matches; narrow your search.") : t("reader.search.results", "{count} matches", { count: results.length })
+      { className: "dr-search-tools", ref: headerRef },
+      h10(Input, {
+        ref: inputRef,
+        "aria-label": t("reader.search.placeholder", "Search in document\u2026"),
+        value: query,
+        onKeyDown: navigate,
+        onChange: (event) => setQuery(event.target.value),
+        placeholder: t("reader.search.placeholder", "Search in document\u2026"),
+        leadIcon: h10(IconSearch, { size: 14 })
+      }),
+      h10(
+        "div",
+        { className: "dr-search-status" },
+        h10("span", { role: "status" }, query.trim() === "" ? "" : searching || !index ? t("common.loading", "Loading\u2026") : !total ? t("reader.search.noResults", "No matches") : lastPage ? t("reader.search.range", "{start}\u2013{end} of {count} matches", { start: first + 1, end: first + hits.length, count: total }) : t("reader.search.results", "{count} matches", { count: total })),
+        lastPage > 0 && h10(
+          "div",
+          null,
+          h10(IconButton, { label: t("reader.search.previous", "Previous results"), icon: h10(IconChevronLeft, { size: 14 }), disabled: page === 0, onClick: () => onPage(page - 1) }),
+          h10(IconButton, { label: t("reader.search.next", "Next results"), icon: h10(IconChevronRight, { size: 14 }), disabled: page === lastPage, onClick: () => onPage(page + 1) })
+        )
+      )
     ),
     h10(
       "div",
       null,
-      results.map(
-        (result, index) => h10(
+      hits.map(
+        (result, index2) => h10(
           "button",
-          { key: `${result.blockId}-${index}`, type: "button", className: "dr-search-hit", "aria-current": selected === index ? "true" : void 0, onClick: () => {
-            setSelected(index);
-            onJump(result.blockId);
-          } },
+          {
+            key: `${result.blockId}-${first + index2}`,
+            type: "button",
+            className: "dr-search-hit",
+            ref: selected === first + index2 ? currentRef : void 0,
+            "aria-current": selected === first + index2 ? "true" : void 0,
+            onClick: () => onJump(result)
+          },
           h10("span", null, result.before, h10("mark", null, result.match), result.after),
-          h10("span", { className: "dr-search-hit-meta" }, (result.translated ? t("reader.search.translation", "Translation") + " \xB7 " : "") + (labelFor2(result.blockId) || (result.page !== void 0 ? `p.${result.page}` : "")))
+          h10("span", { className: "dr-search-hit-meta" }, [result.translated && t("reader.search.translation", "Translation"), mediaLabels.get(result.blockId), result.page && `p.${result.page}`, blockLabels.get(result.blockId)].filter(Boolean).join(" \xB7 "))
         )
       )
     )
@@ -28517,7 +29127,7 @@ function notesToMarkdown({ doc, annotations = [], aux = {} }) {
       for (const ann of list) {
         lines.push(`- ${String(ann.text ?? "").trim()}`);
         if (typeof ann.note === "string" && ann.note.trim() !== "") lines.push(`  - \u6279\u6CE8\uFF1A${ann.note.trim()}`);
-        if (ann.target?.kind === "pdf" && typeof ann.target.page === "number") lines.push(`  - \u4F4D\u7F6E\uFF1A\u7B2C ${ann.target.page + 1} \u9875`);
+        if (ann.target?.kind === "pdf" && Number.isInteger(ann.target.page) && ann.target.page > 0) lines.push(`  - \u4F4D\u7F6E\uFF1A\u7B2C ${ann.target.page} \u9875`);
       }
       lines.push("");
     }
@@ -28551,14 +29161,15 @@ async function exportOriginal({ api, doc }) {
   const extension = doc.format === "epub" ? "epub" : "pdf";
   downloadFile(`${sanitizeFilename(doc.title)}.${extension}`, blob, blob.type || "application/octet-stream");
 }
-async function exportAllNotes({ api, docs, t }) {
+async function exportAllNotes({ docs, t, readAnnotations, readAux }) {
   const sections = [];
   for (const doc of docs ?? []) {
     try {
-      const [{ annotations }, { aux }] = await Promise.all([api.rpc("annotations.list", { id: doc.id }), api.rpc("aux.get", { id: doc.id })]);
+      const [annotations, aux] = await Promise.all([readAnnotations(doc.id), readAux(doc.id)]);
       if ((annotations?.length ?? 0) === 0 && (aux?.summary ?? "") === "") continue;
       sections.push(notesToMarkdown({ doc, annotations: annotations ?? [], aux: aux ?? {} }));
-    } catch {
+    } catch (error) {
+      throw new Error(t("settings.data.exportAll.failed", "Could not read \u201C{title}\u201D: {message}", { title: doc.title, message: error.message }));
     }
   }
   const markdown = `# \u9605\u8BFB\u5668 \xB7 \u5168\u90E8\u8BFB\u4E66\u7B14\u8BB0
@@ -31891,26 +32502,34 @@ ${item.text}`
   }, []);
   const exportDoc = import_react26.default.useCallback(
     async (kind, { translate: translate4, inlineEntries } = {}) => {
-      const { doc, content, annotations, aux } = stateRef.current;
-      if (doc === null) return;
+      const { doc, docs, content, annotations, aux } = stateRef.current;
       try {
+        if (kind === "all-notes") {
+          const count = await exportAllNotes({
+            docs,
+            t,
+            readAnnotations: (id) => annotationSaves.peek(id) ?? api.rpc("annotations.list", { id }).then((result) => result.annotations),
+            readAux: async (id) => {
+              await workspace.auxWrites.get(id);
+              return (await api.rpc("aux.get", { id })).aux;
+            }
+          });
+          toast(t("settings.data.exportAll.done", "All notes exported", { count }), "success");
+          return;
+        }
+        if (doc === null) return;
         if (kind === "notes") exportNotes({ doc, annotations, aux, t });
         else if (kind === "summary") exportSummary({ doc, aux });
         else if (kind === "text") {
           if (translate4?.enabled) await translate4.restoreCached?.().catch(() => void 0);
           exportText({ doc, content, translate: translate4, inlineEntries });
         } else if (kind === "original") await exportOriginal({ api, doc });
-        else if (kind === "all-notes") {
-          const count = await exportAllNotes({ api, docs: stateRef.current.docs, t });
-          toast(t("settings.data.exportAll.done", "All notes exported", { count }), "success");
-          return;
-        }
         toast(t("toast.exported", "File exported"), "success");
       } catch (error) {
         toast(`${t("toast.error", "Something went wrong")}: ${error.message}`, "error");
       }
     },
-    [api, t, toast]
+    [annotationSaves, api, t, toast, workspace]
   );
   const [dragging, setDragging] = import_react26.default.useState(false);
   const dragDepth = import_react26.default.useRef(0);
@@ -33733,6 +34352,7 @@ var READER_CSS = `
 .dr-region{margin:1.25em auto;max-width:100%;text-align:center;position:relative}
 .dr-region-formula{margin:.9em auto}
 .dr-region-img{display:block;max-width:100%;height:auto;margin:0 auto;border-radius:4px}
+.dr-region.is-search-match :is(.dr-region-img,.dr-region-placeholder){outline:2px solid var(--dsw-alias-brand-primary,#426c79);outline-offset:3px}
 .dr-region-figure .dr-region-img{box-shadow:0 2px 10px rgba(0,0,0,.13);background:#fff;padding:2px}
 .dr-region-formula .dr-region-img{max-height:none;width:auto;background:#fff;padding:0;box-shadow:none;border-radius:0}
 .dr-region-placeholder{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;min-height:54px;border:1px dashed var(--dr-paper-border);border-radius:8px;color:var(--dr-paper-muted);font-size:12px;padding:8px 10px}
@@ -33926,6 +34546,11 @@ var READER_CSS = `
 .dr-summary p{margin:0 0 .6em}
 .dr-search-hit{display:block;width:100%;text-align:left;border:none;background:transparent;color:var(--dr-paper-fg);padding:8px 9px;border-radius:8px;cursor:pointer;font-size:12.5px;line-height:1.5}
 .dr-search-hit:hover{background:color-mix(in srgb,var(--dr-paper-fg) 6%,transparent)}
+.dr-search-hit[aria-current=true]{background:color-mix(in srgb,var(--dr-paper-fg) 10%,transparent)}
+.dr-root ::highlight(paperhub-search-match){color:#231e12;background-color:#ffcc72}
+.dr-search-tools{position:sticky;top:0;z-index:1;background:var(--dr-paper-bg,var(--dsw-alias-bg-base))}
+.dr-search-status{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11.5px;color:var(--dr-paper-muted);padding:8px 4px 4px}
+.dr-search-status>div{display:flex}
 .dr-search-hit mark{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);color:inherit;border-radius:2px;padding:0 1px}
 .dr-search-hit-meta{display:block;font-size:11px;color:var(--dr-paper-muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 

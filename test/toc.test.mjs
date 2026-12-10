@@ -3,6 +3,25 @@ import { test } from 'node:test'
 import { outlineLevels, readingOutline, remapPdfBookmarks } from '../client-src/toc.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
 
+test('old base imports recover a continuous printed IEEE outline without overriding native or parsed outlines', () => {
+  const make = (id,text,x,w,kind='paragraph') => ({id,text,kind,page:1,fontSize:10,sourceRect:{x,y:.4,w,h:.012}})
+  const rows = []
+  for (const [i,title] of ['I. OVERVIEW','II. SYSTEM MODEL','III. EVALUATION'].entries()) {
+    rows.push(make('chapter'+i,title,.19,.16))
+    rows.push(make('a'+i,'A. Methods',.08,.22),make('b'+i,'B. Results',.08,.23))
+    rows.push(make('body'+i,'We evaluated the proposed model under a series of scenarios.',.08,.38))
+  }
+  const cell=make('cell','75 (Scenario 1)',.12,.13)
+  const page={n:1,sourceBlocks:[...rows,cell],blocks:[...rows,{...cell,text:'75 (Scenario 1) 20 (Scenario 2)'}]}
+  const old=[{id:'h-toc-1',blockId:'cell',title:page.blocks.at(-1).text}]
+  assert.deepEqual(readingOutline({kind:'pdf',pages:[page],toc:old}).map(e=>[e.blockId,e.level]),[
+    ['chapter0',1],['a0',2],['b0',2],['chapter1',1],['a1',2],['b1',2],['chapter2',1],['a2',2],['b2',2],
+  ])
+  assert.equal(readingOutline({pages:[page],toc:old,visionLayoutStatus:'completed'}),old)
+  const broken={...page,sourceBlocks:page.sourceBlocks.filter(b=>b.id!=='chapter1')}
+  assert.equal(readingOutline({pages:[broken],toc:old}),old)
+})
+
 test('flat scientific headings show decimal, IEEE and appendix nesting', () => {
   const titles = [
     '1 Introduction', '2. Methods', '2.1 Dataset', '2.1.1 Preprocessing', '2.2 Model', '3. Results',

@@ -436,7 +436,7 @@ test('a prose introduction ending in a colon must remain outside an equation ima
 })
 
 test('legacy paragraph groups have the same protected text ownership as textBlocks',()=>{
-  const intro={id:'intro',kind:'paragraph',text:'The following terms:',sourceRect:{x:.1,y:.2,w:.2,h:.02}}
+  const intro={id:'intro',kind:'paragraph',text:'The following terms:',sourceRect:{x:.1,y:.2,w:.3,h:.02}}
   const continuation={id:'rest',kind:'paragraph',text:'continued prose',sourceRect:{x:.1,y:.1,w:.2,h:.02}}
   const eq={id:'eq',kind:'paragraph',text:'x = y',sourceRect:{x:.4,y:.23,w:.2,h:.02}}
   const result=applyVisionLayout({pages:[{n:1,sourceBlocks:[intro,continuation,eq],blocks:[]}]},{pages:[{n:1,regions:[{kind:'formula',bbox:[.05,.19,.95,.27],candidateIds:['eq']}],paragraphs:[['rest','intro']]}]})
