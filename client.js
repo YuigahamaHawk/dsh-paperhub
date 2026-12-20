@@ -2664,7 +2664,7 @@ function matchesQuery(doc, query) {
   if (Array.isArray(doc?.tags)) {
     for (const tag of doc.tags) parts.push(tag);
   }
-  return parts.filter((part) => typeof part === "string" && part !== "").join(" ").toLowerCase().includes(query);
+  return parts.filter((part) => typeof part === "string" && part !== "").join(" ").normalize("NFC").toLowerCase().includes(query);
 }
 function sortDocs(docs, sort) {
   const list = docs.slice();
@@ -2853,7 +2853,7 @@ function LibraryView({ onOpen, session } = {}) {
   const view = state?.settings?.ui?.libraryView === "list" ? "list" : "grid";
   const importing = state?.importing !== null && typeof state?.importing === "object" ? state.importing : null;
   const ready = state?.ready !== false && !(docs.length === 0 && connection && connection.status !== "connected");
-  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedQuery = query.trim().normalize("NFC").toLowerCase();
   const folders = import_react5.default.useMemo(
     () => Array.isArray(state?.folders) ? state.folders.filter((folder) => folder !== null && typeof folder === "object" && typeof folder.id === "string") : [],
     [state?.folders]
@@ -31336,6 +31336,7 @@ async function extractEpubInner(arrayBuffer, onProgress) {
 // client-src/import-sources.js
 var IMPORT_LIMITS = Object.freeze({ files: 200, fileBytes: 100 * 1024 * 1024, inputBytes: 300 * 1024 * 1024, expandedBytes: 512 * 1024 * 1024, urls: 20 });
 var supported = (name) => /\.(pdf|epub|zip)$/i.test(name ?? "");
+var macMetadata = (path2) => path2.split(/[\\/]/).some((part) => part === "__MACOSX" || part === ".DS_Store" || part.startsWith("._"));
 var importPath = (file) => file.relativePath || file.webkitRelativePath || file.name || "";
 function abortImport(signal) {
   if (signal?.aborted) {
@@ -31356,6 +31357,10 @@ async function prepareImportFiles(input, { signal } = {}) {
   for (const file of Array.from(input ?? [])) {
     abortImport(signal);
     const path2 = importPath(file);
+    if (macMetadata(path2)) {
+      skipped.push(path2);
+      continue;
+    }
     inputBytes += Number(file.size) || 0;
     if (inputBytes > IMPORT_LIMITS.inputBytes) throw new Error("\u5355\u6279\u6240\u9009\u6587\u4EF6\u8D85\u8FC7 300 MB\uFF0C\u8BF7\u62C6\u5206\u6279\u6B21");
     if (!supported(file.name)) {

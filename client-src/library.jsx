@@ -87,6 +87,7 @@ function matchesQuery(doc, query) {
   return parts
     .filter((part) => typeof part === 'string' && part !== '')
     .join(' ')
+    .normalize('NFC')
     .toLowerCase()
     .includes(query)
 }
@@ -349,7 +350,7 @@ export function LibraryView({ onOpen, session } = {}) {
   const importing = state?.importing !== null && typeof state?.importing === 'object' ? state.importing : null
   const ready = state?.ready !== false && !(docs.length===0&&connection&&connection.status!=='connected')
 
-  const normalizedQuery = query.trim().toLowerCase()
+  const normalizedQuery = query.trim().normalize('NFC').toLowerCase()
   const folders = React.useMemo(
     () => (Array.isArray(state?.folders) ? state.folders.filter((folder) => folder !== null && typeof folder === 'object' && typeof folder.id === 'string') : []),
     [state?.folders],

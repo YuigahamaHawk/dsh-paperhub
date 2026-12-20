@@ -6,6 +6,8 @@ import {gunzipSync,inflateSync,brotliDecompressSync} from 'node:zlib'
 import {ReaderError} from './util.js'
 
 const MAX_BYTES=100*1024*1024, HTML_BYTES=2*1024*1024
+const IDLE_MS=45_000, DOCUMENT_MS=5*60_000
+const downloadTimeout=()=>new ReaderError('import-timeout','网址拉取超时，请重试或用浏览器下载后从本地导入')
 const fakeAddress = address => isIP(address)===4&&/^198\.(?:18|19)\./.test(address)
 // Proxy/TUN fake-IP DNS is not the destination's address. Resolve the public name independently
 // in that case, then apply exactly the same public-address check and socket pinning.
@@ -48,25 +50,53 @@ export function normalizeImportUrl(input) {
   return url
 }
 
-/** Resolve and pin public DNS addresses; redirects are validated afresh by the caller. */
+async function resolvePublic(hostname,signal,resolve,fallbackResolve) {
+  const family=isIP(hostname)
+  let addresses=family?[{address:hostname,family}]:await resolve(hostname,{all:true,verbatim:true})
+  signal.throwIfAborted()
+  if(!family&&addresses.length&&addresses.every(item=>fakeAddress(item.address)))addresses=await fallbackResolve(hostname,{signal})
+  if(!addresses.length||addresses.some(item=>!publicAddress(item.address)))throw new ReaderError('import-address','网址指向本机、内网或保留地址，无法拉取')
+  return addresses
+}
+
+/** Bound DNS and idle time separately from the deadline shared by all document requests. */
 export async function readPublicUrl(url,{signal,resolve=lookup,fallbackResolve=publicDns}={}) {
   const hostname=url.hostname.replace(/^\[|\]$/g,'')
-  const controller=AbortSignal.timeout(45000),combined=signal?AbortSignal.any([signal,controller]):controller
-  combined.throwIfAborted()
-  let abortDns
-  const cancelled=new Promise((_,reject)=>{abortDns=()=>reject(new ReaderError('aborted',signal?.aborted?'已取消网址拉取':'网址响应超时'));combined.addEventListener('abort',abortDns,{once:true})})
-  let addresses
-  try{addresses=isIP(hostname)?[{address:hostname,family:isIP(hostname)}]:await Promise.race([resolve(hostname,{all:true,verbatim:true}),cancelled])}
-  finally{combined.removeEventListener('abort',abortDns)}
-  if(!isIP(hostname)&&addresses.length&&addresses.every(item=>fakeAddress(item.address)))addresses=await fallbackResolve(hostname,{signal:combined})
-  if(!addresses.length||addresses.some(item=>!publicAddress(item.address)))throw new ReaderError('import-address','网址指向本机、内网或保留地址，无法拉取')
-  const pinned=addresses.find(item=>item.family===4)??addresses[0]
+  const idle=new AbortController()
+  const combined=signal?AbortSignal.any([signal,idle.signal]):idle.signal
+  const timer=setTimeout(()=>idle.abort(downloadTimeout()),IDLE_MS)
+  try {
+    combined.throwIfAborted()
+    // dns.lookup itself cannot be cancelled.
+    let abortDns
+    const cancelled=new Promise((_,reject)=>{
+      abortDns=()=>reject(combined.reason)
+      combined.addEventListener('abort',abortDns,{once:true})
+    })
+    const addresses=await Promise.race([resolvePublic(hostname,combined,resolve,fallbackResolve),cancelled])
+      .finally(()=>combined.removeEventListener('abort',abortDns))
+    timer.refresh()
+    return await requestPublic(url,addresses,combined,()=>timer.refresh())
+  } catch(error) {
+    if(signal?.aborted)throw new ReaderError('aborted','已取消网址拉取')
+    if(idle.signal.aborted)throw idle.signal.reason
+    if(error.cause?.name==='TimeoutError'||error.code==='ETIMEDOUT')throw downloadTimeout()
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function requestPublic(url,addresses,signal,activity) {
   return new Promise((resolve,reject)=>{
+    // Let Node try the other validated IPs when a route is unavailable. A pooled
+    // socket would bypass this request's DNS check, including after a redirect.
     const request=(url.protocol==='https:'?https:http).request(url,{
-      method:'GET',signal:combined,family:pinned.family,
-      lookup:(_host,options,callback)=>options.all?callback(null,[pinned]):callback(null,pinned.address,pinned.family),
+      method:'GET',signal,agent:false,autoSelectFamily:true,autoSelectFamilyAttemptTimeout:1500,
+      lookup:(_host,options,callback)=>options.all?callback(null,addresses):callback(null,addresses[0].address,addresses[0].family),
       headers:{'user-agent':'DSH-Reader/1.5 (document import)','accept':'application/pdf,application/epub+zip,text/html;q=0.8,*/*;q=0.1','accept-encoding':'identity'},
     },response=>{
+      activity()
       const status=response.statusCode??0,headers=response.headers
       response.on('error',reject)
       if([301,302,303,307,308].includes(status)){response.destroy();resolve({status,headers,bytes:Buffer.alloc(0),url});return}
@@ -75,6 +105,7 @@ export async function readPublicUrl(url,{signal,resolve=lookup,fallbackResolve=p
       if(Number(headers['content-length'])>limit){response.destroy();reject(new ReaderError('import-size','下载内容过大；单篇最大 100 MB'));return}
       const chunks=[];let size=0
       response.on('data',chunk=>{
+        activity()
         size+=chunk.length
         if(size>limit){request.destroy(new ReaderError('import-size','下载内容超过大小限制'));return}
         chunks.push(chunk)
@@ -127,11 +158,15 @@ function downloadedName(response,format) {
 
 /** Public PDF/EPUB links, arXiv abstract URLs, and accessible scholarly landing pages. */
 export async function fetchDocument(input,{transport=readPublicUrl,signal}={}) {
+  const deadline=AbortSignal.timeout(DOCUMENT_MS)
+  const combined=signal?AbortSignal.any([signal,deadline]):deadline
   const follow=async raw=>{
     let url=normalizeImportUrl(raw)
     for(let redirects=0;redirects<=5;redirects++){
-      if(signal?.aborted)throw new ReaderError('aborted','已取消网址拉取')
-      const response=await transport(url,{signal});response.url=url.href
+      combined.throwIfAborted()
+      const response=await transport(url,{signal:combined})
+      combined.throwIfAborted()
+      response.url=url.href
       if([301,302,303,307,308].includes(response.status)){
         const location=response.headers.location
         if(!location)throw new ReaderError('import-redirect','重定向没有提供目标地址')
@@ -158,7 +193,19 @@ export async function fetchDocument(input,{transport=readPublicUrl,signal}={}) {
     try{html=new TextDecoder(charset).decode(response.bytes)}catch{html=response.bytes.toString('utf8')}
     if(!/<(?:!doctype|html|head|meta)\b/i.test(html))throw new ReaderError('import-content','网址没有返回有效的 PDF / EPUB 文件')
     const found=documentLinks(html,response.url)
-    for(const url of found.urls)try{const candidate=await follow(url),document=candidate.bytes.length>=4?asDocument(candidate):null;if(document)return {...document,title:found.title}}catch(error){if(signal?.aborted)throw error}
+    let timeout
+    for(const url of found.urls)try {
+      const candidate=await follow(url),document=candidate.bytes.length>=4?asDocument(candidate):null
+      if(document)return {...document,title:found.title}
+    } catch(error) {
+      if(combined.aborted)throw error
+      if(error.code==='import-timeout')timeout=error
+    }
+    if(timeout)throw timeout
     throw new ReaderError('import-no-file','该网页未提供可直接下载的 PDF / EPUB；可粘贴下载链接，需登录或付费的内容请自行下载后导入')
-  }catch(error){if(signal?.aborted)throw new ReaderError('aborted','已取消网址拉取');throw error}
+  } catch(error) {
+    if(signal?.aborted)throw new ReaderError('aborted','已取消网址拉取')
+    if(deadline.aborted)throw downloadTimeout()
+    throw error
+  }
 }
