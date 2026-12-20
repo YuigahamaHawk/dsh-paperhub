@@ -1,4 +1,4 @@
-<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="鲸鱼娘把红色精装书放回书架，回头望向读者" /></p>
+<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="logo" /></p>
 <h1 align="center">dsh-paperhub</h1>
 <p align="center">DeepSeek Harness 的智能文献库与阅读器</p>
 <p align="center">
@@ -21,7 +21,7 @@
 ## 文献库
 
 - **批量导入。** 一次选择多份 PDF 或 EPUB、一个文件夹或 ZIP 压缩包。把文件拖进书库文件夹，就能直接归档。
-- **从网址拉取。** 在导入面板粘贴公开 PDF 直链或 arXiv 论文页地址，即可把文件加入书库。
+- **从网址拉取。** 在导入面板粘贴公开 PDF 直链或 arXiv 论文页地址。单篇下载超时后会继续处理下一篇，也可以用浏览器下载后从本地导入。
 - **Zotero 一键同步。** 在设置中连接 Zotero 后，从书库点击 **Zotero 同步**，导入条目中的 PDF 附件。
 
 ![批量导入、网址拉取和 Zotero 同步](docs/media/import.gif)
@@ -121,7 +121,15 @@ npm run build
 npm test
 ```
 
-先启动 DSH 桌面版一次，让它初始化桌面配置，再完全退出。在源码目录运行下面的 PowerShell 命令，将当前目录链接到 DSH。 [DSH 插件安装文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md#install-into-a-profile)
+先启动 DSH 桌面版一次，让它初始化桌面配置，再完全退出。确认终端可以运行 `dsh`，然后在源码目录执行对应系统的命令。 [DSH 插件安装文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md#install-into-a-profile)
+
+macOS（zsh）
+
+```sh
+dsh plugin --profile desktop add "link:$PWD"
+```
+
+Windows（PowerShell）
 
 ```powershell
 $source = (Get-Location).Path.Replace('\', '/')
@@ -135,5 +143,3 @@ dsh plugin --profile desktop add "link:$source"
 ## 许可证
 
 dsh-paperhub 源码采用 [MIT 许可证](LICENSE)。随插件分发的 PDF.js、KaTeX 及相关资源保留各自的版权和许可声明。[第三方许可](assets/licenses/README.md)
-
-页首插画由即梦 Seedream 5.5 为 PaperHub 生成。感谢上善无形、ZipZipPipe 等创作者塑造了社区熟悉的鲸鱼娘形象。[角色创作来源](https://github.com/Neko3000/deepseek-whalechan#-character-ip--fanwork-copyright-attribution)

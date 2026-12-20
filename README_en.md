@@ -1,4 +1,4 @@
-<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="Whale-chan looks back at the reader as she shelves a red hardcover" /></p>
+<p align="center"><img src="./assets/paperhub-mascot.webp" width="180" height="180" alt="logo" /></p>
 <h1 align="center">dsh-paperhub</h1>
 <p align="center">An AI-powered literature library and reader for DeepSeek Harness</p>
 <p align="center">
@@ -21,7 +21,7 @@ Keep papers and ebooks in one library. Read each paragraph alongside its transla
 ## Library
 
 - **Import in batches.** Choose multiple PDFs or EPUBs, a folder, or a ZIP archive. Drop files into a library folder to file them there.
-- **Import from a link.** Paste a public PDF link or an arXiv paper page into the import dialog.
+- **Import from a link.** Paste a public PDF link or an arXiv paper page into the import dialog. If a download times out, the batch continues. You can also download the file in your browser and import it locally.
 - **Sync with Zotero in one click.** Connect Zotero in Settings, then choose **Zotero sync** in the library to import PDF attachments.
 
 ![Batch import, link import, and Zotero sync](docs/media/import.gif)
@@ -120,7 +120,15 @@ npm run build
 npm test
 ```
 
-Open DSH Desktop once to initialize its desktop profile, then quit it completely. Run these PowerShell commands from the checkout to link it to DSH. [DSH plugin installation guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md#install-into-a-profile)
+Open DSH Desktop once to initialize its desktop profile, then quit it completely. Make sure `dsh` is on your PATH, then run the command for your system from the checkout. [DSH plugin installation guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md#install-into-a-profile)
+
+macOS (zsh)
+
+```sh
+dsh plugin --profile desktop add "link:$PWD"
+```
+
+Windows (PowerShell)
 
 ```powershell
 $source = (Get-Location).Path.Replace('\', '/')
@@ -134,5 +142,3 @@ Issues and pull requests are welcome. For document-specific bugs, include the DS
 ## License
 
 dsh-paperhub is released under the [MIT License](LICENSE). Bundled components such as PDF.js, KaTeX, and fonts retain their own copyright and license notices. [Third-party notices](assets/licenses/README.md)
-
-The header illustration was generated for PaperHub with Jimeng Seedream 5.5. Thanks to 上善无形, ZipZipPipe, and the other artists who shaped the community’s Whale-chan character. [Character credits](https://github.com/Neko3000/deepseek-whalechan#-character-ip--fanwork-copyright-attribution)
