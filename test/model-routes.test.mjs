@@ -172,6 +172,25 @@ test('reasoning preferences apply to the exact DSH model on older host adapters'
   assert.deepEqual(calls.map(options => options.reasoningEffort), ['high', 'off', undefined, 'low'])
 })
 
+test('only structured calls to the official DeepSeek compatibility endpoint disable thinking', async t => {
+  const bodies = []
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    bodies.push(JSON.parse(body))
+    return new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+  })
+  const provider = { id: 'custom', name: 'Custom', models: ['deepseek-flash'], apiKey: 'test', baseURL: 'https://api.deepseek.com' }
+  const store = { getSettings: () => ({ ai: { providers: [provider], active: {} } }) }
+  const gateway = new AiGateway({ store, ctx: {} })
+  const args = { messages: [{ role: 'user', content: 'Question' }], ref: { providerId: provider.id } }
+  await gateway.chat(args)
+  await gateway.chat({ ...args, reasoningEffort: 'off' })
+  provider.baseURL = 'https://api.deepseek.com/v1'
+  await gateway.chat({ ...args, reasoningEffort: 'off' })
+  provider.baseURL = 'https://api.deepseek.com.example/v1'
+  await gateway.chat({ ...args, reasoningEffort: 'off' })
+  assert.deepEqual(bodies.map(body => body.thinking), [undefined, { type: 'disabled' }, { type: 'disabled' }, undefined])
+})
+
 test('custom visual endpoint receives an image; model changes and force bypass cache',async()=>{
   const requests=[]
   const server=createServer(async(req,res)=>{

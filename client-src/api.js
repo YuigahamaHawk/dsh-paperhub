@@ -23,33 +23,10 @@ export class ApiError extends Error {
 
 function absolute(path) {
   try {
-    return new URL(path, window.location.origin).toString()
+    return new URL(path, window.location.href || window.location.origin).toString()
   } catch {
     return path
   }
-}
-
-/**
- * Origin that serves the plugin's read-only static assets (pdf.js module/worker/cmaps/fonts).
- *
- * In the desktop shell the page runs on the privileged `dsh-app://app` scheme: ordinary fetch()
- * works there (the shell forwards to the Host HTTP server), but Chromium refuses to load ES
- * modules and workers from that custom scheme. `__DSH_TRANSPORT__.streamBaseUrl` names the real
- * Host HTTP origin, and the asset route sends `Access-Control-Allow-Origin: *`, so the browser can
- * import pdf.js from there. A normally served HTTP(S) page keeps same-origin assets.
- */
-function assetOrigin() {
-  try {
-    if (typeof window === 'undefined') return ''
-    const protocol = window.location?.protocol ?? ''
-    if (protocol === 'http:' || protocol === 'https:') return window.location.origin
-    const transport = window.__DSH_TRANSPORT__
-    const base = typeof transport?.streamBaseUrl === 'string' ? transport.streamBaseUrl : ''
-    if (base !== '') return new URL(base).origin
-  } catch {
-    /* fall through */
-  }
-  return typeof window !== 'undefined' ? window.location.origin : ''
 }
 
 /** Create the reader API bound to one client context. */
@@ -173,13 +150,10 @@ export function createApi({ fetchImpl, recoveryDelays = [500, 1000, 2000, 5000, 
     }
   }
 
-  /** URL of a bundled static asset (pdf.js module, worker, cmaps, fonts). */
+  // DSH Desktop authenticates dsh-app://app requests. Its loopback stream
+  // endpoint requires separate credentials and cannot serve a bare import().
   function assetUrl(relative) {
-    try {
-      return new URL(`/dsh-reader-assets/${String(relative).replace(/^\/+/, '')}`, assetOrigin()).toString()
-    } catch {
-      return absolute(`/dsh-reader-assets/${String(relative).replace(/^\/+/, '')}`)
-    }
+    return absolute(`/dsh-reader-assets/${String(relative).replace(/^\/+/, '')}`)
   }
 
   /**

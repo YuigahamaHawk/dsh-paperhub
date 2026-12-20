@@ -1,9 +1,7 @@
 // Static asset + health routes.
 //
-// pdf.js is loaded by the browser half as a real ES module from this route
-// (`import('/dsh-reader-assets/pdf/pdf.mjs')`) and its worker/cmaps/fonts follow.
-// The route is read-only, unauthenticated (like other app static assets) and only serves files
-// that live under the plugin's own assets directory.
+// Read-only PDF.js module, worker, CMaps and fonts from the plugin package.
+// DSH Desktop authenticates requests before they reach this handler.
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { contentTypeFor } from './util.js'
@@ -55,7 +53,7 @@ export function createAssetHandler({ assetsRoot, pluginRoot }) {
   }
 }
 
-/** Build the unauthenticated health route used for local verification. */
+/** Build the health route used for local verification. */
 export function createHealthHandler({ store, pluginRoot, version }) {
   return async function healthHandler(req, res) {
     try {

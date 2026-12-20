@@ -74,7 +74,7 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
       system: INLINE_MATH_PROMPT,
       messages: [{ role: 'user', content: repair ? `${input}\nValidation failed: ${repair}\nPrevious response: ${previous}\nReturn the COMPLETE corrected formulas array. Copy exact formula source/context from the extracted paragraph; never include prose abbreviations as mathematics.` : input }],
       images: saved, ref: { providerId: route.providerId, model: route.model },
-      reasoningEffort: route.kind === 'dsh' ? 'off' : undefined,
+      reasoningEffort: 'off',
       maxTokens: Math.min(12000, Math.max(4096, source.length * 3)), temperature: 0, signal, timeoutMs: 120000,
     })
     usages.push(result.usage); actualModel = result.model; actualProvider = result.provider ?? route.provider

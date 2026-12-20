@@ -8,6 +8,7 @@ import {prepareImportFiles,collectDroppedFiles,abortImport} from '../client-src/
 import {openDocumentArchive} from '../client-src/epub.js'
 import {publicAddress,normalizeImportUrl,documentLinks,fetchDocument,readPublicUrl} from '../host/remote-import.js'
 import {createApi} from '../client-src/api.js'
+import {loadPdfjs} from '../client-src/pdf-engine.js'
 import {ReaderStore} from '../host/store.js'
 import {createRpcSurface} from '../host/rpc.js'
 import {mkdtemp,rm} from 'node:fs/promises'
@@ -16,6 +17,42 @@ import {join,dirname,resolve} from 'node:path'
 
 const bytes=text=>new TextEncoder().encode(text)
 const file=(name,data)=>({name,size:data.byteLength,arrayBuffer:async()=>data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)})
+
+test('desktop PDF assets use the authenticated app origin, even with a loopback stream endpoint',t=>{
+ const original=globalThis.window
+ t.after(()=>{if(original===undefined)delete globalThis.window;else globalThis.window=original})
+ globalThis.window={location:{href:'dsh-app://app/index.html',origin:'null',protocol:'dsh-app:'},__DSH_TRANSPORT__:{streamBaseUrl:'http://127.0.0.1:61598'}}
+ const api=createApi()
+ for(const path of ['pdf/pdf.mjs','pdf/pdf.worker.mjs','pdf/cmaps/','pdf/standard_fonts/']){
+  assert.equal(api.assetUrl(path),'dsh-app://app/dsh-reader-assets/'+path)
+ }
+ window.location=new URL('https://reader.example/sub/page')
+ assert.equal(api.assetUrl('/pdf/pdf.mjs'),'https://reader.example/dsh-reader-assets/pdf/pdf.mjs')
+})
+
+test('desktop PDF loader rejects auth and worker failures, retries and shares the successful module',async t=>{
+ const moduleUrl='dsh-app://app/dsh-reader-assets/pdf/pdf.mjs',workerUrl='dsh-app://app/dsh-reader-assets/pdf/pdf.worker.mjs'
+ const assets={moduleUrl,workerUrl},requests=[],revoked=[]
+ const js=source=>new Response(source,{headers:{'content-type':'text/javascript; charset=utf-8'}})
+ const source='export function getDocument(){};export const GlobalWorkerOptions={}'
+ const queue=[new Response(null,{status:401}),new Response('<html>'),js(''),js(source),new Response(null,{status:404}),js(source),js('worker')]
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  requests.push(url)
+  assert.equal(options.credentials,'same-origin')
+  assert.equal(options.redirect,'error')
+  return queue.shift()
+ })
+ // Node's ESM loader accepts data URLs in place of browser-only blob imports.
+ const dataUrl='data:text/javascript,'+encodeURIComponent(source)
+ t.mock.method(URL,'createObjectURL',blob=>blob.size===source.length?dataUrl:'blob:worker')
+ t.mock.method(URL,'revokeObjectURL',url=>revoked.push(url))
+ for(const pattern of [/401/,/格式/,/为空/,/404/])await assert.rejects(loadPdfjs(assets),pattern)
+ const [first,second]=await Promise.all([loadPdfjs(assets),loadPdfjs(assets)])
+ assert.equal(first,second)
+ assert.equal(first.GlobalWorkerOptions.workerSrc,'blob:worker')
+ assert.deepEqual(requests,[moduleUrl,moduleUrl,moduleUrl,moduleUrl,workerUrl,moduleUrl,workerUrl])
+ assert.deepEqual(revoked,[dataUrl,dataUrl])
+})
 
 test('ZIP batch reads nested Chinese names, skips unrelated files and checks member CRC',async()=>{
  const data=zipStored([['资料/论文.pdf',bytes('%PDF-fixture')],['book.epub',bytes('epub fixture')],['readme.txt','not a paper']])

@@ -17,7 +17,7 @@ export async function createStudyMap({store,ai,id,language='zh-CN',force=false,s
     'Only supported findings and original numeric results are allowed. Distinguish proposed goals from achieved results, and experiments from author speculation.',
     'Leave points empty when the paper does not provide evidence for a category. Do not invent experiments, limitations, citations or source IDs.',
   ].join('\n')
-  const response=await ai.chat({messages:[{role:'user',content:JSON.stringify({title:doc.title,blocks})}],system,ref,maxTokens:7500,temperature:0,reasoningEffort:route.kind==='dsh'?'off':undefined,signal,timeoutMs:240000})
+  const response=await ai.chat({messages:[{role:'user',content:JSON.stringify({title:doc.title,blocks})}],system,ref,maxTokens:7500,temperature:0,reasoningEffort:'off',signal,timeoutMs:240000})
   if(signal?.aborted)throw new ReaderError('aborted','已停止重点梳理')
   const text=response.text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')
   const map=validateStudyMap(JSON.parse(text),blocks,{discardInvalid:true})

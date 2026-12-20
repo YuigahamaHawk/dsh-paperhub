@@ -49,6 +49,29 @@ const dynamicImport = new Function('u', 'return import(u)') // eslint-disable-li
 const pdfjsCache = new Map()
 const workerBlobCache = new Map()
 
+// Chromium can fetch the desktop shell's authenticated URLs, but module and
+// worker loaders cannot reliably import the custom scheme directly.
+async function pdfScriptBlob(url) {
+  const response = await fetch(url, { credentials: 'same-origin', redirect: 'error' })
+  if (!response.ok) throw new Error(`PDF.js 资源加载失败（HTTP ${response.status}）`)
+  if (!/^(?:text|application)\/javascript\b/i.test(response.headers.get('content-type') ?? '')) {
+    throw new Error('PDF.js 资源格式错误，请检查插件安装')
+  }
+  const code = await response.blob()
+  if (!code.size) throw new Error('PDF.js 资源为空，请检查插件安装')
+  return URL.createObjectURL(code)
+}
+
+async function importPdfModule(url) {
+  if (!url.startsWith('dsh-app:')) return dynamicImport(url)
+  const blobUrl = await pdfScriptBlob(url)
+  try {
+    return await dynamicImport(blobUrl)
+  } finally {
+    URL.revokeObjectURL(blobUrl)
+  }
+}
+
 /**
  * Serve the pdf.js worker from a same-origin blob URL.
  *
@@ -62,14 +85,11 @@ async function blobWorkerUrl(rawUrl) {
   const cached = workerBlobCache.get(rawUrl)
   if (cached !== undefined) return cached
   try {
-    const response = await fetch(rawUrl, { credentials: 'same-origin' })
-    if (!response.ok) return rawUrl
-    const code = await response.text()
-    if (code.trim() === '') return rawUrl
-    const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+    const blobUrl = await pdfScriptBlob(rawUrl)
     workerBlobCache.set(rawUrl, blobUrl)
     return blobUrl
-  } catch {
+  } catch (error) {
+    if (rawUrl.startsWith('dsh-app:')) throw error
     return rawUrl
   }
 }
@@ -96,7 +116,7 @@ export async function loadPdfjs(assets = {}) {
   let entry = pdfjsCache.get(moduleUrl)
   if (entry === undefined) {
     entry = (async () => {
-      const namespace = await dynamicImport(moduleUrl)
+      const namespace = await importPdfModule(moduleUrl)
       const mod = normalizePdfjsModule(namespace)
       await applyWorkerUrl(mod, assets)
       return mod
