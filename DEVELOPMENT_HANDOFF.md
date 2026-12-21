@@ -1,6 +1,13 @@
 # Development handoff
 
-## macOS 桌面协议和整篇阅读验收（未发布）
+## 1.1.2 Windows 复测
+
+- PR #1 在 Windows 上通过全部 296 项测试，DSH 内置 Node 另跑其中 53 项导入、图表、模型路由和重点回归。PR 提交的客户端与 Windows 从源码重建的文件一致。
+- 使用本机 DSH 随附的 Electron 44.7.0 运行隔离外壳，注册桌面协议，模拟认证转发并拒绝匿名回环请求。1.1.1 在导入 MoLEx 时复现 401，修复后通过真实插件 RPC 和 PDF.js 导入，逐页检查 26 张原版画布均有内容。单独注入一次 Worker 请求 401，再次导入成功。没有重启用户的 DSH。
+- 在隔离 Electron 和 Chrome 中混合导入真实论文、中文 PDF 测试样本及两份 Finder 伴随文件。两份有效文档入库，伴随文件跳过。检查中文字符映射、字体、原件字节、重新打开后的页数与正文。桌面端批量网址导入在拒绝不受支持的链接后继续下载 arXiv 论文。
+- 用 MoLEx 第 4 页实际提取的 97 个图注文字片段和受控图框回放配注。旧版拆成三组，新版保留一条图注。Windows 端的模型请求使用受控响应，没有再调用在线模型。
+
+## 1.1.2 macOS 桌面协议和整篇阅读验收
 
 - 首轮 HTTP 外壳测试遗漏了桌面认证。DSH Desktop 0.16.0 的回环地址对匿名 PDF.js 请求返回 HTTP 401。在独立 Electron 的 `dsh-app://app` 页面重现相同条件，旧包导入 24 页 PDF 时报告 `Failed to fetch dynamically imported module`。改用桌面同源请求加载模块、worker、字库与 CMap 后，同一文件 24 页均可绘制，封面和正文可读回。HTTP(S) 保留原生模块导入。
 - 用隔离书库、构建后的插件和 DSH 内置模型运行时实调 DeepSeek Flash。独立 Electron 注册桌面协议并转发认证请求，外壳模拟 DSH 的槽位和页面服务。核对上传、视觉精排、整篇翻译、重点证据跳转、问答、批注、笔记及双语 Markdown 导出、原件字节和重新打开后的存储。正式 DSH 进程未重启，这些结果不代表其已加载新包。
@@ -9,7 +16,7 @@
 - 自定义 DeepSeek 兼容接口曾在生成重点时耗尽输出预算。结构化任务在官方端点显式关闭思考，普通问答和第三方服务保持原行为。实测兼容接口使用 2 页样本，整篇验收使用 DSH 模型服务。
 - `npm test` 通过 296 项，DSH 自带 Node 通过导入、图表、模型路由和重点的 53 项回归。在临时配置中通过 DSH Desktop 的延迟更新、回滚和冷启动切换检查，安装包的 244 个文件逐项一致。未发布 npm 或 GitHub Release，未在 Windows 实机复测。
 
-## macOS 导入验证（未发布）
+## 1.1.2 macOS 导入验证
 
 - 在 Apple Silicon 上用 1.1.1 复现了 Branch-Train-MiX 下载到第 45 秒被中断。修复后，解析域名、等候响应和接收数据各允许 45 秒无进展，每篇文献共用 5 分钟上限，包含重定向和网页里的候选链接。单篇超时后继续队列，用户取消则停止整批。
 - 用 DSH Desktop 0.16.0 自带的 Node、隔离 Chrome 和模拟的 DSH 外壳加载构建后的客户端，实际调用插件 RPC 和 PDF.js。Sparse Upcycling、Branch-Train-MiX、Training-Free Dynamic Upcycling 和 MoLEx 的 arXiv 链接全部导入，共 109 页。同四篇的本地网页打印版共 232 页，混入的 5 个模拟 Finder 伴随文件均跳过。两组在重开书库后核对原件字节、页数、正文和书库卡片。
