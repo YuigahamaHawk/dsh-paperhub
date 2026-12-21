@@ -22,7 +22,7 @@ import { MachineTranslator } from './machine-translation.js'
 
 /** Model presets offered by the settings UI (id shown only; users may edit baseURL/models). */
 export const PROVIDER_PRESETS = [
-  { id: 'deepseek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com', models: ['deepseek-chat', 'deepseek-reasoner'] },
+  { id: 'deepseek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com', models: ['deepseek-flash', 'deepseek-v4-pro'] },
   { id: 'openai', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4o'] },
   { id: 'moonshot', name: 'Moonshot Kimi', baseURL: 'https://api.moonshot.cn/v1', models: ['moonshot-v1-8k', 'moonshot-v1-32k', 'kimi-latest'] },
   { id: 'qwen', name: 'Qwen (DashScope)', baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen-plus', 'qwen-max', 'qwen-turbo'] },
@@ -537,6 +537,11 @@ export class AiGateway {
           max_tokens: maxTokens,
           stream_options: { include_usage: true },
         }
+        // DeepSeek enables thinking by default. Structured tasks reserve the
+        // output budget for the complete JSON or translation, as in the DSH route.
+        if (reasoningEffort === 'off' && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/i.test(route.baseURL)) {
+          body.thinking = { type: 'disabled' }
+        }
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${route.apiKey}` },
@@ -774,7 +779,7 @@ export class AiGateway {
       const { text } = await this.chat({
         messages: [{ role: 'user', content: user }],
         system,
-        reasoningEffort: route.kind === 'dsh' ? 'off' : undefined,
+        reasoningEffort: 'off',
         ref: { providerId: route.providerId, model: route.model },
         maxTokens: Math.min(8192, Math.max(1024, Math.ceil(batch.reduce((sum, item) => sum + item.text.length, 0) / 1.5) + 768)),
         temperature: 0.2,
@@ -832,7 +837,7 @@ export class AiGateway {
       const response = await this.chat({
         messages: [{ role: 'user', content: source }],
         system: `Translate the ENTIRE user text into ${languageName(lang)}. Translate every sentence and clause without summarizing. Keep all original numeric spellings, decimal values, percentages, mathematical expressions and citation years; translate units without rescaling quantities. Preserve every ⟦DSHMATH_…⟧ formula placeholder exactly once, unchanged. Return only the complete translation. ${issue ? `A previous result failed validation: ${issue}` : ''}`,
-        reasoningEffort: route.kind === 'dsh' ? 'off' : undefined,
+        reasoningEffort: 'off',
         ref: { providerId: route.providerId, model: route.model },
         maxTokens: Math.min(8192, Math.max(1536, source.length * 2)),
         temperature: 0,
@@ -1056,7 +1061,7 @@ export class AiGateway {
       const { text } = await this.chat({
         messages: [{ role: 'user', content: JSON.stringify({ title: typeof title === 'string' ? title : '', pages }) }],
         system,
-        reasoningEffort: route.kind === 'dsh' ? 'off' : undefined,
+        reasoningEffort: 'off',
         ref: { providerId: route.providerId, model: route.model },
         maxTokens: 2400,
         temperature: 0,
@@ -1113,7 +1118,7 @@ export class AiGateway {
       signal?.throwIfAborted()
       const answer = await this.chat({
         messages: [{ role: 'user', content: JSON.stringify({ title: documentTitle, boundaries: missing.map(entry => entry.item) }) }],
-        system: PARAGRAPH_BOUNDARY_PROMPT, reasoningEffort: route.kind === 'dsh' ? 'off' : undefined,
+        system: PARAGRAPH_BOUNDARY_PROMPT, reasoningEffort: 'off',
         ref: { providerId: route.providerId, model: route.model }, maxTokens: 1200, temperature: 0, signal, timeoutMs: 60000,
       })
       signal?.throwIfAborted()
@@ -1230,7 +1235,7 @@ export class AiGateway {
                 messages: [{ role: 'user', content }],
                 system: VISION_LAYOUT_SYSTEM_PROMPT,
                 images: [saved],
-                reasoningEffort: route.kind === 'dsh' ? 'off' : undefined,
+                reasoningEffort: 'off',
                 ref: { providerId: route.providerId, model: route.model },
                 maxTokens: Math.min(32000, Math.max(10000, candidates.length * 40)),
                 temperature: 0,

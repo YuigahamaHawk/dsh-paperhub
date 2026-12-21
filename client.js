@@ -111,22 +111,10 @@ var ApiError = class extends Error {
 };
 function absolute(path2) {
   try {
-    return new URL(path2, window.location.origin).toString();
+    return new URL(path2, window.location.href || window.location.origin).toString();
   } catch {
     return path2;
   }
-}
-function assetOrigin() {
-  try {
-    if (typeof window === "undefined") return "";
-    const protocol = window.location?.protocol ?? "";
-    if (protocol === "http:" || protocol === "https:") return window.location.origin;
-    const transport = window.__DSH_TRANSPORT__;
-    const base = typeof transport?.streamBaseUrl === "string" ? transport.streamBaseUrl : "";
-    if (base !== "") return new URL(base).origin;
-  } catch {
-  }
-  return typeof window !== "undefined" ? window.location.origin : "";
 }
 function createApi({ fetchImpl, recoveryDelays = [500, 1e3, 2e3, 5e3, 15e3] } = {}) {
   let streamCount = 0;
@@ -266,11 +254,7 @@ function createApi({ fetchImpl, recoveryDelays = [500, 1e3, 2e3, 5e3, 15e3] } = 
     }
   }
   function assetUrl(relative) {
-    try {
-      return new URL(`/dsh-reader-assets/${String(relative).replace(/^\/+/, "")}`, assetOrigin()).toString();
-    } catch {
-      return absolute(`/dsh-reader-assets/${String(relative).replace(/^\/+/, "")}`);
-    }
+    return absolute(`/dsh-reader-assets/${String(relative).replace(/^\/+/, "")}`);
   }
   async function stream(method, params, handlers = {}, signal) {
     const id = ++streamCount;
@@ -2664,7 +2648,7 @@ function matchesQuery(doc, query) {
   if (Array.isArray(doc?.tags)) {
     for (const tag of doc.tags) parts.push(tag);
   }
-  return parts.filter((part) => typeof part === "string" && part !== "").join(" ").toLowerCase().includes(query);
+  return parts.filter((part) => typeof part === "string" && part !== "").join(" ").normalize("NFC").toLowerCase().includes(query);
 }
 function sortDocs(docs, sort) {
   const list = docs.slice();
@@ -2853,7 +2837,7 @@ function LibraryView({ onOpen, session } = {}) {
   const view = state?.settings?.ui?.libraryView === "list" ? "list" : "grid";
   const importing = state?.importing !== null && typeof state?.importing === "object" ? state.importing : null;
   const ready = state?.ready !== false && !(docs.length === 0 && connection && connection.status !== "connected");
-  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedQuery = query.trim().normalize("NFC").toLowerCase();
   const folders = import_react5.default.useMemo(
     () => Array.isArray(state?.folders) ? state.folders.filter((folder) => folder !== null && typeof folder === "object" && typeof folder.id === "string") : [],
     [state?.folders]
@@ -4329,19 +4313,35 @@ var THUMB_MAX_HEIGHT = 320;
 var dynamicImport = new Function("u", "return import(u)");
 var pdfjsCache = /* @__PURE__ */ new Map();
 var workerBlobCache = /* @__PURE__ */ new Map();
+async function pdfScriptBlob(url) {
+  const response = await fetch(url, { credentials: "same-origin", redirect: "error" });
+  if (!response.ok) throw new Error(`PDF.js \u8D44\u6E90\u52A0\u8F7D\u5931\u8D25\uFF08HTTP ${response.status}\uFF09`);
+  if (!/^(?:text|application)\/javascript\b/i.test(response.headers.get("content-type") ?? "")) {
+    throw new Error("PDF.js \u8D44\u6E90\u683C\u5F0F\u9519\u8BEF\uFF0C\u8BF7\u68C0\u67E5\u63D2\u4EF6\u5B89\u88C5");
+  }
+  const code = await response.blob();
+  if (!code.size) throw new Error("PDF.js \u8D44\u6E90\u4E3A\u7A7A\uFF0C\u8BF7\u68C0\u67E5\u63D2\u4EF6\u5B89\u88C5");
+  return URL.createObjectURL(code);
+}
+async function importPdfModule(url) {
+  if (!url.startsWith("dsh-app:")) return dynamicImport(url);
+  const blobUrl = await pdfScriptBlob(url);
+  try {
+    return await dynamicImport(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
 async function blobWorkerUrl(rawUrl) {
   if (typeof rawUrl !== "string" || rawUrl === "" || typeof fetch !== "function" || typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") return rawUrl;
   const cached = workerBlobCache.get(rawUrl);
   if (cached !== void 0) return cached;
   try {
-    const response = await fetch(rawUrl, { credentials: "same-origin" });
-    if (!response.ok) return rawUrl;
-    const code = await response.text();
-    if (code.trim() === "") return rawUrl;
-    const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    const blobUrl = await pdfScriptBlob(rawUrl);
     workerBlobCache.set(rawUrl, blobUrl);
     return blobUrl;
-  } catch {
+  } catch (error) {
+    if (rawUrl.startsWith("dsh-app:")) throw error;
     return rawUrl;
   }
 }
@@ -4359,7 +4359,7 @@ async function loadPdfjs(assets = {}) {
   let entry = pdfjsCache.get(moduleUrl);
   if (entry === void 0) {
     entry = (async () => {
-      const namespace = await dynamicImport(moduleUrl);
+      const namespace = await importPdfModule(moduleUrl);
       const mod2 = normalizePdfjsModule(namespace);
       await applyWorkerUrl(mod2, assets);
       return mod2;
@@ -25871,6 +25871,12 @@ function reuniteTableSections(answer, source, byId) {
     captionFixes: answer.captionFixes?.filter((fix) => !absorbed.has(fix.id))
   };
 }
+function continuesCaptionLine(previous, box) {
+  if (!previous || !box) return false;
+  const height = Math.min(previous[3] - previous[1], box[3] - box[1]);
+  const gap = box[0] - previous[2];
+  return gap >= -2e-3 && gap <= Math.min(0.015, height) && overlap3(previous[1], previous[3], box[1], box[3]) >= 0.7 * height;
+}
 function splitCaptionGroups(groups, blocks) {
   return groups.flatMap((group) => {
     if (group.kind !== "caption") return [group];
@@ -25879,7 +25885,8 @@ function splitCaptionGroups(groups, blocks) {
     for (const id of group.ids) {
       const block = blocks.get(id);
       const box = block && blockBox(block);
-      if (ids.length && (captionLabel(block?.text) || isPanelLabel(block?.text) || previous && box && box[1] - previous[3] > 0.023)) {
+      const separatePanel = isPanelLabel(block?.text) && !(continuesCaptionLine(previous, box) && captionLabel(blocks.get(ids[0])?.text));
+      if (ids.length && (captionLabel(block?.text) || separatePanel || previous && box && box[1] - previous[3] > 0.023)) {
         parts.push({ ...group, ids });
         ids = [];
       }
@@ -31336,6 +31343,7 @@ async function extractEpubInner(arrayBuffer, onProgress) {
 // client-src/import-sources.js
 var IMPORT_LIMITS = Object.freeze({ files: 200, fileBytes: 100 * 1024 * 1024, inputBytes: 300 * 1024 * 1024, expandedBytes: 512 * 1024 * 1024, urls: 20 });
 var supported = (name) => /\.(pdf|epub|zip)$/i.test(name ?? "");
+var macMetadata = (path2) => path2.split(/[\\/]/).some((part) => part === "__MACOSX" || part === ".DS_Store" || part.startsWith("._"));
 var importPath = (file) => file.relativePath || file.webkitRelativePath || file.name || "";
 function abortImport(signal) {
   if (signal?.aborted) {
@@ -31356,6 +31364,10 @@ async function prepareImportFiles(input, { signal } = {}) {
   for (const file of Array.from(input ?? [])) {
     abortImport(signal);
     const path2 = importPath(file);
+    if (macMetadata(path2)) {
+      skipped.push(path2);
+      continue;
+    }
     inputBytes += Number(file.size) || 0;
     if (inputBytes > IMPORT_LIMITS.inputBytes) throw new Error("\u5355\u6279\u6240\u9009\u6587\u4EF6\u8D85\u8FC7 300 MB\uFF0C\u8BF7\u62C6\u5206\u6279\u6B21");
     if (!supported(file.name)) {

@@ -18,11 +18,12 @@ Package dir: `reader-plugin/`. Install with `plugin_manager install_bundle` (tar
   registered with `ctx.connection.fetch.register({ path, methods, requestBody, fetch })` where `path`
   is the exact pathname (e.g. `/api/dsh-reader/rpc`). Browser `fetch('/api/...')` carries the auth cookie.
   Static assets (pdf.js) are served by a plain `ctx.webServer.register({ kind:'prefix', path:'/dsh-reader-assets/' })`
-  route (no auth, read-only whitelisted files, `Access-Control-Allow-Origin: *`).
-- Desktop pages run on the privileged `dsh-app://app` scheme: ordinary same-origin `fetch()` reaches the
-  host through the shell's forwarder, but Chromium refuses to load ES modules/workers from that custom
-  scheme. `client-src/api.js#assetOrigin()` therefore uses `window.__DSH_TRANSPORT__.streamBaseUrl`
-  (the host's real HTTP origin) for pdf.js module/worker/cmaps/fonts; RPC/uploads/files stay same-origin.
+  route. The host may require authentication before forwarding a request to the plugin.
+- Desktop pages use the shell's authenticated `dsh-app://app` origin for PDF.js, CMaps, fonts and RPC.
+  Direct imports from the loopback stream endpoint can return HTTP 401. The desktop client fetches
+  the module and worker as JavaScript, then uses local blob URLs for the Chromium loaders. The module
+  URL is revoked after import. The shared worker URL remains available for subsequent documents.
+  Web pages keep native same-origin HTTP(S) imports.
 - Default AI = DSH model stack: `ctx.get('agentDefaultModel').currentSelection()` → `{provider, model}`,
   then `ctx.get('llm').stream(...)` — billed to the user's DeepSeek account. When the selected route is
   an API-key provider without a local key but a `*account*` route is registered, the host retries once on

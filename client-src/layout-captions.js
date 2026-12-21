@@ -87,6 +87,16 @@ function reuniteTableSections(answer, source, byId) {
     captionFixes:answer.captionFixes?.filter(fix => !absorbed.has(fix.id))}
 }
 
+// A PDF can put "Figure 1:", "(a)" and the description in separate text runs.
+// Keep the panel marker only when it continues a numbered caption on this line.
+function continuesCaptionLine(previous, box) {
+  if (!previous || !box) return false
+  const height = Math.min(previous[3] - previous[1], box[3] - box[1])
+  const gap = box[0] - previous[2]
+  return gap >= -.002 && gap <= Math.min(.015, height) &&
+    overlap(previous[1], previous[3], box[1], box[3]) >= .7 * height
+}
+
 function splitCaptionGroups(groups, blocks) {
   return groups.flatMap(group => {
     if (group.kind !== 'caption') return [group]
@@ -95,7 +105,9 @@ function splitCaptionGroups(groups, blocks) {
     for (const id of group.ids) {
       const block = blocks.get(id)
       const box = block && blockBox(block)
-      if (ids.length && (labelOf(block?.text) || isPanelLabel(block?.text) ||
+      const separatePanel = isPanelLabel(block?.text) &&
+        !(continuesCaptionLine(previous, box) && labelOf(blocks.get(ids[0])?.text))
+      if (ids.length && (labelOf(block?.text) || separatePanel ||
           previous && box && box[1] - previous[3] > .023)) {
         parts.push({ ...group, ids })
         ids = []

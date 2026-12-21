@@ -2,6 +2,8 @@ import {openDocumentArchive} from './epub.js'
 
 export const IMPORT_LIMITS = Object.freeze({files:200,fileBytes:100*1024*1024,inputBytes:300*1024*1024,expandedBytes:512*1024*1024,urls:20})
 const supported = name => /\.(pdf|epub|zip)$/i.test(name ?? '')
+// Finder's AppleDouble sidecars retain the original extension, including .zip.
+const macMetadata = path => path.split(/[\\/]/).some(part => part === '__MACOSX' || part === '.DS_Store' || part.startsWith('._'))
 export const importPath = file => file.relativePath || file.webkitRelativePath || file.name || ''
 export function abortImport(signal) { if(signal?.aborted) { const error=new Error('已取消导入');error.name='AbortError';throw error } }
 
@@ -18,6 +20,7 @@ export async function prepareImportFiles(input,{signal}={}) {
   for(const file of Array.from(input??[])) {
     abortImport(signal)
     const path=importPath(file)
+    if(macMetadata(path)){skipped.push(path);continue}
     inputBytes+=Number(file.size)||0
     if(inputBytes>IMPORT_LIMITS.inputBytes)throw new Error('单批所选文件超过 300 MB，请拆分批次')
     if(!supported(file.name)){skipped.push(path);continue}

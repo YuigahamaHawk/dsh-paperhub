@@ -48,7 +48,7 @@ test('real persistence owns the correct document and cache reuse does not call t
  const dir=await mkdtemp(join(tmpdir(),'reader-study-map-')),store=new ReaderStore(dir);await store.init();let calls=0
  try{
   const upload=await store.saveUpload('paper.pdf','pdf',Buffer.from('%PDF-test')),doc=await store.addDoc({storedPath:upload.path,format:'pdf',name:'paper.pdf',meta:{title:'Grounded fixture'},content:{kind:'pdf',pages:[{n:4,blocks}]}})
-  const ai={chat:async()=>{calls++;return{text:JSON.stringify(example()),model:'test-model',usage:{totalTokens:123}}}}
+  const ai={resolveRef:()=>({kind:'openai',model:'test-model'}),chat:async({reasoningEffort})=>{assert.equal(reasoningEffort,'off');calls++;return{text:JSON.stringify(example()),model:'test-model',usage:{totalTokens:123}}}}
   const first=await createStudyMap({store,ai,id:doc.id});assert.equal(first.cached,false);assert.equal((await store.getAux(doc.id)).keypoints.points,1)
   const second=await createStudyMap({store,ai,id:doc.id});assert.equal(second.cached,true);assert.equal(calls,1)
   ai.chat=async()=>({text:JSON.stringify({groups:[{id:'results',points:[{text:'无依据的结果不会覆盖先前的卡片',evidence:[{blockId:'fake',quote:text}]}]}]})})

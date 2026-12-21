@@ -25,6 +25,30 @@ function verifyCaptions(blocks, regions, ink, links) {
 }
 const caption = (id, text, box) => ({ ...source(id, text, box), kind: 'caption' })
 
+test('inline panel markers stay in the printed caption when PDF text runs split at each marker', () => {
+  const sourceBlocks = [
+    caption('number', 'Figure 1:', [.18,.41,.23,.42]),
+    caption('a', '(a)', [.238,.41,.255,.42]),
+    caption('first', 'Initial model.', [.26,.41,.44,.42]),
+    caption('b', '(b)', [.445,.41,.463,.42]),
+    caption('second', 'Expanded model.', [.468,.41,.75,.42]),
+  ]
+  const ids = sourceBlocks.map(block => block.id)
+  const check = () => constrainMediaCaptions({ n:1, sourceBlocks }, {
+    n:1, regions:[figure('diagram', [.26,.12,.74,.40], 'number')], textBlocks:[{ kind:'caption', ids }],
+  })
+  const result = check()
+  assert.equal(result.error, undefined)
+  assert.equal(result.regions[0].captionId, 'number')
+  assert.deepEqual(result.textBlocks.map(group => group.ids), [ids])
+  // A panel on a different line or across a column gap cannot extend a bare label.
+  sourceBlocks[1].rect.y = .45
+  assert.match(check().error, /unique caption/)
+  sourceBlocks[1].rect.y = .41
+  sourceBlocks[1].rect.x = .52
+  assert.match(check().error, /unique caption/)
+})
+
 test('aligned names inside a pixel-verified numbered figure belong to its legend; an isolated label still requires verification', () => {
   const blocks = [
     caption('left', 'Locations served', [.16,.41,.31,.43]),
