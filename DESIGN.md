@@ -14,6 +14,10 @@ Package dir: `reader-plugin/`. Install with `plugin_manager install_bundle` (tar
 - Left entry: register `sidebar.panellist` with `id: 'reader'` + `label` + icon component (props `{size, active}`).
   The sidebar itself calls `selectPanel('reader')` when clicked.
 - Main area: register `main` keyed slot with `key: 'reader'`; component receives no owner props.
+- On macOS, the workspace header inherits `--dsh-frame-leading-clearance` and
+  `--dsh-frame-top-clearance` from the DSH frame. Keep the library button outside the horizontal
+  document scroller so the shell controls and library stay accessible when the panel resizes.
+  Set `PAPERHUB_CHROME` to a Chrome or Chromium executable to include the layout check in `npm test`.
 - Host half (`index.js`) runs in the DSH Node host. Client<->host transport = authenticated Fetch routes
   registered with `ctx.connection.fetch.register({ path, methods, requestBody, fetch })` where `path`
   is the exact pathname (e.g. `/api/dsh-reader/rpc`). Browser `fetch('/api/...')` carries the auth cookie.

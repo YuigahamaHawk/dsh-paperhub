@@ -628,14 +628,21 @@ export const READER_CSS = `
 .dr-inline-math{display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:middle;scrollbar-width:thin;line-height:normal;padding:1px 0}
 .dr-inline-math math{font-size:.98em;math-style:compact}
 @media(pointer:coarse){.dr-block-inline-actions{padding-right:50px;min-height:42px}.dr-inline-tools{width:40px}.dr-inline-logo{width:40px;height:40px}}
-.dr-workspace-bar{display:flex;align-items:center;gap:8px;flex:none;min-height:43px;padding:0 12px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
-.dr-document-tabs{display:flex;gap:3px;align-items:stretch;overflow-x:auto;scrollbar-width:thin;flex:1;min-width:0;min-height:42px}
-.dr-document-tab-wrap{display:flex;align-items:center;flex:0 0 auto;max-width:260px;min-width:150px;border-bottom:2px solid transparent;border-radius:7px 7px 0 0}
+.dr-workspace-bar{--dr-bar-gutter:12px;display:flex;align-items:center;gap:8px;flex:none;min-height:43px;padding:0 var(--dr-bar-gutter);border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+/* Keep DSH's window controls outside the scrolling tab strip, including in fullscreen. */
+html[data-platform="darwin"] .dr-workspace-bar{
+  padding-inline-start:max(var(--dr-bar-gutter),var(--dsh-frame-leading-clearance,0px));
+  min-height:max(43px,var(--dsh-frame-top-clearance,0px));
+}
+html[data-platform="darwin"] .dr-document-tabs{align-self:stretch}
+.dr-document-tabs{display:flex;gap:3px;flex:1;min-width:0;min-height:42px}
+.dr-document-strip{display:flex;gap:3px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:thin}
+.dr-document-tab-wrap{display:flex;align-items:center;flex:0 0 auto;max-width:min(260px,100%);min-width:min(150px,100%);border-bottom:2px solid transparent;border-radius:7px 7px 0 0}
 .dr-document-tab-wrap:hover,.dr-document-tab:hover{background:var(--dsw-alias-bg-layer-2)}
 .dr-document-tab-wrap.is-active,.dr-library-tab.is-active{background:var(--dsw-alias-bg-layer-2);border-bottom:2px solid var(--dsw-alias-brand-primary)}
 .dr-document-tab{font:inherit;font-size:12.5px;border:0;background:none;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;gap:7px;padding:8px 10px;cursor:pointer;min-width:0;text-align:left;flex:1;white-space:nowrap}
 .dr-document-tab[aria-selected=true]{color:var(--dsw-alias-label-primary);font-weight:600}.dr-document-tab svg{flex:none}.dr-document-tab>span{overflow:hidden;text-overflow:ellipsis;max-width:185px}.dr-document-tab small{font-size:9px;font-weight:400;opacity:.65;flex:none}
-.dr-library-tab{flex:none;border-bottom:2px solid transparent;position:sticky;left:0;background:var(--dsw-alias-bg-layer-1);z-index:2}
+.dr-library-tab{flex:none;border-bottom:2px solid transparent}
 .dr-tab-close{display:flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;padding:0;margin-right:3px;border:0;border-radius:5px;background:none;color:var(--dsw-alias-label-secondary);cursor:pointer}.dr-tab-close:hover{background:var(--dsw-alias-border-l1);color:var(--dsw-alias-label-primary)}
 .dr-document-tab:focus-visible,.dr-tab-close:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
 .dr-folder-chip.is-drop-target{outline:2px solid var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);transform:translateY(-1px)}
@@ -657,5 +664,5 @@ export const READER_CSS = `
 .dr-settings-dialog .dr-settings-content{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 @media(max-width:700px){.dr-settings-dialog-body>.dr-settings-inner{gap:12px}.dr-settings-dialog .dr-settings-nav{overflow-y:hidden}.dr-settings-dialog .dr-settings-content{padding:16px}}
 @container(max-width:600px){.dr-block-text,.dr-block-caption{text-align:left!important}}
-@media(max-width:700px){.dr-workspace-bar{padding:0 6px;gap:4px}.dr-document-tab-wrap{max-width:200px;min-width:125px}.dr-document-tab>span{max-width:130px}.dr-document-tab{padding:8px 7px}.dr-document-tab small{display:none}}
+@media(max-width:700px){.dr-workspace-bar{--dr-bar-gutter:6px;gap:4px}.dr-document-tab-wrap{max-width:min(200px,100%);min-width:min(125px,100%)}.dr-document-tab>span{max-width:130px}.dr-document-tab{padding:8px 7px}.dr-document-tab small{display:none}}
 `
