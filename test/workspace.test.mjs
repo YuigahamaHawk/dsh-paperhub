@@ -1,5 +1,11 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {READER_CSS} from '../client-src/styles.js'
 import {normalizeTabs,closeTab,moveTab} from '../shared/reader-tabs.js'
 import {zipStored} from '../shared/zip-writer.js'
 import {sanitizeMathElement} from '../shared/mathml.js'
@@ -133,4 +139,43 @@ test('startup recognizes the workspace tab header and list cards, and still reje
  const result=shellRenderHealth(body)
  assert.equal(result.ok,true);assert.equal(result.hasHeader,true);assert.equal(result.hasCards,true)
  assert.equal(shellRenderHealth(body.replace('dr-workspace-bar','missing')).ok,false)
+})
+
+// Opt into real CSS layout without making Chromium a required build dependency.
+test('window controls clear the library and scrolling tabs at both toolbar breakpoints', {
+  skip: !process.env.PAPERHUB_CHROME && 'Set PAPERHUB_CHROME to a Chrome or Chromium executable',
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'paperhub-bar-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const file = join(dir, 'bar.html')
+  writeFileSync(file, `<!doctype html><style>body{margin:0}${READER_CSS}</style>
+    <div class="dr-root" style="--dsh-frame-top-clearance:56px"><header class="dr-workspace-bar">
+      <div class="dr-document-tabs">
+        <button class="dr-document-tab dr-library-tab">Library</button>
+        <div class="dr-document-strip">${'<div class="dr-document-tab-wrap">Paper</div>'.repeat(12)}</div>
+      </div>
+    </header><div class="dr-body"></div></div>
+    <script>
+      const strip = document.querySelector('.dr-document-strip')
+      const library = document.querySelector('.dr-library-tab')
+      function measure(platform, clearance) {
+        document.documentElement.dataset.platform = platform
+        document.body.style.setProperty('--dsh-frame-leading-clearance', clearance)
+        strip.scrollLeft = strip.scrollWidth
+        const body = document.querySelector('.dr-body').getBoundingClientRect()
+        return [library.getBoundingClientRect().left, body.left, body.top, strip.scrollLeft > 0,
+          strip.getBoundingClientRect().left >= library.getBoundingClientRect().right]
+      }
+      const results = [measure('darwin','160px'), measure('darwin','84px'), measure('darwin',''),
+        measure('darwin','173px'), measure('win32','84px'), measure('','48px')]
+      document.body.textContent = JSON.stringify(results)
+    </script>`)
+  for (const [width, gutter] of [[1280,12],[600,6]]) {
+    const html = execFileSync(process.env.PAPERHUB_CHROME, [
+      '--headless','--disable-background-networking','--no-first-run','--dump-dom',
+      '--user-data-dir='+join(dir,'profile'), '--window-size='+width+',700', pathToFileURL(file).href,
+    ], {encoding:'utf8', timeout:20000, stdio:['ignore','pipe','pipe']})
+    const actual = JSON.parse(html.match(/<body[^>]*>([^<]*)<\/body>/)[1])
+    assert.deepEqual(actual, [160,84,gutter,173,gutter,gutter].map((x,i)=>[x,0,i<4?56:43,true,true]))
+  }
 })
