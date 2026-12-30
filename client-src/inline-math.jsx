@@ -1,11 +1,15 @@
 import React from 'react'
 import { loadPdfjs, renderPdfPage } from './pdf-engine.js'
-import { inlineMathMarkup, protectInlineMath, translatedMathSegments, hasInlineMathGaps, inlineTokenTotal, inlineMathBatchBlocks, isInlineMathParagraph } from '../shared/inline-math.js'
+import { protectInlineMath, translatedMathSegments, hasInlineMathGaps, inlineTokenTotal, inlineMathBatchBlocks, isInlineMathParagraph } from '../shared/inline-math.js'
+import { readerMathMarkup } from './inline-typography.js'
 import { paragraphCropPlan } from '../shared/inline-math-crops.js'
 import { readInlineRecord } from '../shared/inline-math-record.js'
 import { IconRefresh, IconSpark, IconCheck, Spinner } from './icons.jsx'
 import { MenuItem } from './ui.jsx'
-import { contentInlineRecords } from '../shared/parser-inline.js'
+import { indexInlineRecords, inlineRecordUpdates } from '../shared/parser-inline.js'
+import { isModelPaused, modelFailureCode, modelFailureMessage } from '../shared/model-failures.js'
+import { useApp } from './store.jsx'
+import { runInlineBatch } from './inline-batch.js'
 
 const h = React.createElement
 
@@ -48,18 +52,24 @@ export async function renderParagraphImages({ api, docId, content, block, signal
 }
 
 export function useInlineMath({ api, doc, content, settings, onLayout, session }) {
-  const matching = entries => {
-    const blocks=content?.blocks??(content?.pages??[]).flatMap(page=>page.blocks??[]),byId=new Map(blocks.map(block=>[block.id,block]))
-    const valid={}
-    for(const [id,entry] of Object.entries(entries??{})){
-      if(!byId.has(id))continue
-      const record=entry.record&&readInlineRecord(entry.record,byId.get(id).text)
-      if(!entry.record||record)valid[id]={...entry,record}
+  const { t } = useApp()
+  // Use the same entries for first paint and the effect. Replacing them with
+  // identical copies forces a second translation index and cache lookup.
+  const initial = React.useMemo(() => {
+    const index = indexInlineRecords(content)
+    const entries = {}
+    for (const [id, record] of Object.entries(index.parser)) entries[id] = { record, cached: true, parserSeed: true }
+    for (const [id, entry] of Object.entries(session?.inlineEntries ?? {})) {
+      // A new layout may improve a formula without changing the paragraph text.
+      if (entry.parserSeed) continue
+      const block = index.byId.get(id)
+      if (!block) continue
+      const record = entry.record && readInlineRecord(entry.record, block.text)
+      if (!entry.record || record) entries[id] = { ...entry, record }
     }
-    return valid
-  }
-  const seeds=()=>Object.fromEntries(Object.entries(contentInlineRecords(content)).map(([id,record])=>[id,{record,cached:true}]))
-  const [entries, setEntries] = React.useState(()=>({...seeds(),...matching(session?.inlineEntries)}))
+    return { index, entries }
+  }, [doc?.id, !!content, content?.visionLayoutAt, content?.parser?.version])
+  const [entries, setEntries] = React.useState(initial.entries)
   const [ready, setReady] = React.useState(false)
   const [batch, setBatch] = React.useState(null)
   const batchRun = React.useRef(null)
@@ -69,14 +79,22 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
     const generation = ++epoch.current
     setReady(false)
     setBatch(null)
-    setEntries({...seeds(),...matching(session?.inlineEntries)})
-    if (doc?.format === 'pdf') api.rpc('inline.list', { id: doc.id }).then(result => {
-      const loaded = {}
-      for (const [id, record] of Object.entries(result.blocks ?? {})) {
-        const valid=readInlineRecord(record,record.source)
-        if(valid)loaded[id]={record:valid,cached:true}
-      }
-      if (generation === epoch.current) setEntries(current => ({ ...matching(current), ...matching(loaded), ...Object.fromEntries(Object.entries(matching(current)).filter(([,entry])=>entry.pending||entry.record&&!entry.cached)) }))
+    setEntries(initial.entries)
+    if (doc?.format === 'pdf' && content) api.rpc('inline.list', { id: doc.id, storedOnly: true }).then(result => {
+      if (generation !== epoch.current) return
+      const index = snapshot.current.content === content ? initial.index : indexInlineRecords(snapshot.current.content)
+      const updates = Object.entries(inlineRecordUpdates(index, result.blocks, result.storedOnly === true))
+      if (!updates.length) return
+      setEntries(current => {
+        let next = current
+        for (const [id, record] of updates) {
+          // A toggle or manual run may already have changed this block while loading.
+          if (current[id] !== initial.entries[id] || current[id]?.pending) continue
+          if (next === current) next = { ...current }
+          next[id] = { record, cached: true }
+        }
+        return next
+      })
     }).catch(() => {}).finally(() => { if (generation === epoch.current) setReady(true) })
     return () => {
       epoch.current++
@@ -84,9 +102,13 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
       batchRun.current = null
       for (const c of controllers.current.values()) c.abort()
       controllers.current.clear()
-      if(session?.inlineEntries)session.inlineEntries=Object.fromEntries(Object.entries(session.inlineEntries).map(([id,entry])=>[id,{...entry,pending:false}]))
+      if (session?.inlineEntries) {
+        session.inlineEntries = Object.fromEntries(Object.entries(session.inlineEntries)
+          .filter(([, entry]) => !entry.parserSeed)
+          .map(([id, entry]) => [id, entry.pending ? { ...entry, pending: false } : entry]))
+      }
     }
-  }, [api, doc?.id, content?.visionLayoutAt, content?.parser?.version])
+  }, [api, doc?.id, doc?.format, initial])
   React.useEffect(() => { onLayout?.() }, [entries, onLayout])
   React.useEffect(()=>{if(session)session.inlineEntries=entries},[session,entries])
 
@@ -97,17 +119,27 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
     signal?.addEventListener('abort', abort, { once: true })
     controllers.current.set(block.id, controller)
     setEntries(current => ({ ...current, [block.id]: { ...current[block.id], pending: true, error: '' } }))
+    let requestingModel = false
     try {
       const { content, settings, entries } = snapshot.current
+      const modelRef = settings.ai.active?.vision
+      if (!sharedPdf && isModelPaused(entries[block.id]?.errorCode)) {
+        await api.rpc('ai.resumeProvider', { task: 'vision', modelRef }, { signal: controller.signal })
+        controller.signal.throwIfAborted()
+      }
       const focusGaps=!!sharedPdf && !force
       const images = await renderParagraphImages({ api, docId: doc.id, content, block, signal: controller.signal, sharedPdf, focusRecord:focusGaps?entries[block.id]?.record:null })
-      const result = await api.stream('ai.inlineMath', { docId: doc.id, blockId: block.id, source: block.text, images, force, focusGaps, modelRef: settings.ai.active?.vision }, {}, controller.signal)
+      controller.signal.throwIfAborted()
+      requestingModel = true
+      const result = await api.stream('ai.inlineMath', { docId: doc.id, blockId: block.id, source: block.text, images, force, focusGaps, modelRef }, {}, controller.signal)
       if (generation !== epoch.current || controller.signal.aborted) return null
       setEntries(current => ({ ...current, [block.id]: { record: result.record, cached: result.cached, pending: false } }))
       return { ok: true, partial: hasInlineMathGaps(result.record) }
     } catch (error) {
-      if (generation === epoch.current) setEntries(current => ({ ...current, [block.id]: { ...current[block.id], pending: false, error: controller.signal.aborted ? '' : String(error.message ?? error), errorCode: error.code, failedRequest: controller.signal.aborted ? null : error.request } }))
-      return controller.signal.aborted ? null : { ok: false, code: error.code, message: String(error.message ?? error) }
+      const code = requestingModel ? modelFailureCode(error) : error?.code
+      const message = String(error?.message ?? error)
+      if (generation === epoch.current) setEntries(current => ({ ...current, [block.id]: { ...current[block.id], pending: false, error: controller.signal.aborted ? '' : message, errorCode: code, failedRequest: controller.signal.aborted ? null : error?.request } }))
+      return controller.signal.aborted ? null : { ok: false, code, message }
     } finally {
       signal?.removeEventListener('abort', abort)
       if (controllers.current.get(block.id) === controller) controllers.current.delete(block.id)
@@ -117,49 +149,31 @@ export function useInlineMath({ api, doc, content, settings, onLayout, session }
     }
   }, [api, doc?.id])
   const runBatch = React.useCallback(async () => {
-    const { content, entries, ready } = snapshot.current
+    const { content, entries, ready, settings } = snapshot.current
     if (doc?.format !== 'pdf' || !ready || batchRun.current || controllers.current.size) return null
     const blocks = inlineMathBatchBlocks(content, entries)
-    const result = { total: blocks.length, processed: 0, partial: 0, failed: 0, error: '' }
-    if (!blocks.length) return result
     const controller = new AbortController(), generation = epoch.current
     batchRun.current = controller
-    setBatch({ ...result })
-    let sharedPdf
     try {
-      sharedPdf = await openInlinePdf(api, doc.id, controller.signal)
-      for (const block of blocks) {
-        if (controller.signal.aborted) break
-        const outcome = await run(block, false, { sharedPdf, signal: controller.signal })
-        if (controller.signal.aborted) break
-        if (outcome) {
-          result.processed++
-          if (!outcome.ok) result.failed++
-          else if (outcome.partial) result.partial++
-        }
-        setBatch({ ...result })
-        if (['model-not-configured', 'model-unavailable', 'vision-unsupported', 'vision-unavailable', 'unauthorized', 'network'].includes(outcome?.code)) {
-          result.error = outcome.message
-          break
-        }
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) result.error = String(error.message ?? error)
+      const result = await runInlineBatch({
+        blocks, entries, signal: controller.signal, run, onProgress: setBatch, t,
+        resume: () => api.rpc('ai.resumeProvider', { task: 'vision', modelRef: settings.ai.active?.vision }, { signal: controller.signal }),
+        openPdf: () => openInlinePdf(api, doc.id, controller.signal),
+      })
+      return generation === epoch.current && !controller.signal.aborted ? result : null
     } finally {
-      try { await sharedPdf?.destroy() } catch { /* the batch is already finished */ }
       if (batchRun.current === controller) {
         batchRun.current = null
         setBatch(null)
       }
     }
-    return generation === epoch.current && !controller.signal.aborted ? result : null
-  }, [api, doc?.id, doc?.format, run])
+  }, [api, doc?.id, doc?.format, run, t])
   const toggle = React.useCallback(async (block, enabled) => {
     const generation = epoch.current
     try {
       const result = await api.rpc('inline.enabled', { id: doc.id, blockId: block.id, enabled })
       if (generation !== epoch.current) return
-      setEntries(current => ({ ...current, [block.id]: { ...current[block.id], record: result.record } }))
+      setEntries(current => ({ ...current, [block.id]: { ...current[block.id], record: result.record, parserSeed: false } }))
     } catch (error) { if (generation === epoch.current) setEntries(current => ({ ...current, [block.id]: { ...current[block.id], error: String(error.message) } })) }
   }, [api, doc?.id])
   return { entries, run, toggle, ready, batch, runBatch, cancelBatch: () => batchRun.current?.abort(),
@@ -182,7 +196,7 @@ export function InlineMathText({ segments, sourceAnchors = false }) {
   return segments.map((segment, index) => segment.type === 'text' ? segment.text : h('span', {
     key: index, className: 'dr-inline-math', 'data-latex': segment.latex,
     ...(sourceAnchors ? { 'data-math-source': segment.source } : {}),
-    title: segment.latex, dangerouslySetInnerHTML: { __html: inlineMathMarkup(segment.latex) },
+    title: segment.latex, dangerouslySetInnerHTML: { __html: readerMathMarkup(segment.latex) },
   }))
 }
 
@@ -218,7 +232,7 @@ export function InlineMathTools({ block, service, t }) {
     : state.error ? t('inline.errorHint', 'Recognition failed; original text kept. Click to retry.')
     : hasInlineMathGaps(record) ? t('inline.partial','Some formulas still need review')
     : record ? t(record.maths ? 'inline.completed' : 'inline.none', record.maths ? 'Completed' : 'No inline math found') : ''
-  const errorReason = state.error ? `${t('inline.reason', 'Reason')}: ${state.error}` : ''
+  const errorReason = state.error ? `${t('inline.reason', 'Reason')}: ${modelFailureMessage({ code: state.errorCode }, t) || state.error}` : ''
   const openMenu = () => {
     const rect = trigger.current.getBoundingClientRect(), width = Math.min(280, window.innerWidth - 24)
     setPosition({ position: 'fixed', left: Math.max(12, Math.min(window.innerWidth - width - 12, rect.right - width)), top: Math.max(12, Math.min(window.innerHeight - 210, rect.bottom + 6)), width })
@@ -227,7 +241,7 @@ export function InlineMathTools({ block, service, t }) {
   const click = () => {
     if (state.pending) service.cancel(block.id)
     else if (record) openMenu()
-    else service.run(block, !!state.error)
+    else service.run(block)
   }
   const operate = callback => { setOpen(false); callback() }
   return h('div', { className: 'dr-inline-tools', ref: root, onMouseDown: event => event.stopPropagation(), 'data-state': state.pending ? 'loading' : state.error ? 'error' : record ? 'done' : 'idle' },

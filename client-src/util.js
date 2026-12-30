@@ -207,8 +207,15 @@ export const LANGUAGE_LABELS = {
 
 /** Paper themes for the reading surface. */
 export const PAPER_THEMES = {
-  light: { bg: '#ffffff', fg: '#24292f', muted: '#6e7781', border: '#e6e8eb', surface: '#f6f8fa' },
-  sepia: { bg: '#f6efe2', fg: '#3b3226', muted: '#8a7a63', border: '#e5d9c4', surface: '#efe5d2' },
-  green: { bg: '#eaf3ec', fg: '#22352a', muted: '#5f7a68', border: '#d3e4d8', surface: '#dfece2' },
-  dark: { bg: '#1b1d21', fg: '#d6d9de', muted: '#8a9099', border: '#2c3036', surface: '#23262b' },
+  light: { bg: '#ffffff', fg: '#24292f', muted: '#58616d', border: '#e6e8eb', surface: '#f6f8fa', accent: '#155968' },
+  sepia: { bg: '#f6efe2', fg: '#3b3226', muted: '#685942', border: '#e5d9c4', surface: '#efe5d2', accent: '#754619' },
+  green: { bg: '#eaf3ec', fg: '#22352a', muted: '#495f50', border: '#d3e4d8', surface: '#dfece2', accent: '#1f563c' },
+  dark: { bg: '#1b1d21', fg: '#d6d9de', muted: '#aab2bf', border: '#353941', surface: '#25282e', accent: '#87d4df' },
+}
+
+/** Explicit paper overrides the reading theme, including native controls. */
+export function resolvePaper(settings, interfaceDark) {
+  const requested = settings?.appearance?.paper ?? 'auto'
+  if (requested === 'auto') return interfaceDark ? PAPER_THEMES.dark : PAPER_THEMES.light
+  return Object.hasOwn(PAPER_THEMES, requested) ? PAPER_THEMES[requested] : PAPER_THEMES.light
 }

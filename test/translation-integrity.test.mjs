@@ -205,3 +205,61 @@ test('cache inspection bounds simultaneous file reads and preserves duplicate an
   assert.equal(reads, 121)
   assert.ok(peak <= 32)
 })
+
+test('an unfinished sentence cannot consume the next item in the same translation request', async () => {
+  const { gateway } = fixture()
+  const texts = ['Introduction.', 'We collected the signals and', 'compared their spectra.', 'Next we repeated the test.']
+  const expected = ['引言。', '我们采集信号并', '比较了它们的频谱。', '然后重复测试。']
+  const calls = [], progress = []
+  gateway.chat = async args => {
+    const rows = JSON.parse(args.messages[0].content)
+    calls.push(rows)
+    const lines = rows.map((row, index) => JSON.stringify({ index, text: expected[texts.indexOf(row)] }) + '\n')
+    for (const line of lines.toReversed()) args.onDelta(line)
+    return { text: lines.join('') }
+  }
+  const result = await gateway.translate({ texts, onProgress: event => progress.push(...event.items) })
+  assert.deepEqual(calls, [texts.slice(0, 2), texts.slice(2)])
+  assert.deepEqual(result.translations, expected)
+  assert.deepEqual(progress.sort((a,b) => a.index - b.index).map(item => item.text), expected)
+  assert.deepEqual((await gateway.getCachedTranslations({ texts })).translations, expected)
+})
+
+test('shifted seam rows are not restored from either legacy cache and a good neighbor stays cached', async () => {
+  const { gateway, cache } = fixture()
+  const texts = ['We collected the signals and', 'compared their spectra.', 'Now we repeat the test.']
+  const shifted = ['我们采集信号。比较了它们的频谱。', '接下来再试一次。重复测试。完成。', '现在重复测试。']
+  const expected = ['我们采集信号并', '比较了它们的频谱。', '现在重复测试。']
+  const keys = texts.map(text => 'translation-v2|dsh|dsh:account:flash|zh-CN|' + text)
+  keys.forEach((key, i) => {
+    cache.set(key, shifted[i])
+    cache.set('translation-unit-v1|' + key + '|0|' + texts[i], shifted[i])
+  })
+  const calls = []
+  gateway.chat = async args => {
+    const rows = JSON.parse(args.messages[0].content)
+    calls.push(rows)
+    return { text: JSON.stringify(rows.map(row => expected[texts.indexOf(row)])) }
+  }
+  assert.deepEqual((await gateway.getCachedTranslations({ texts })).translations, [null, null, shifted[2]])
+  assert.deepEqual(calls, [])
+  assert.equal(cache.get(keys[0]), shifted[0])
+  // The viewport selects the continuation first, without the preceding row.
+  const visible = await gateway.translate({ texts: texts.slice(1) })
+  assert.deepEqual(visible.translations, expected.slice(1))
+  assert.deepEqual(visible.cached, [false, true])
+  const repaired = await gateway.translate({ texts })
+  assert.deepEqual(repaired.translations, expected)
+  assert.deepEqual(repaired.cached, [false, true, true])
+  assert.deepEqual(calls, [[texts[1]], [texts[0]]])
+  assert.deepEqual((await gateway.translate({ texts })).cached, [true, true, true])
+  assert.equal(calls.length, 2)
+})
+
+test('ordinary complete paragraphs and a single deliberate sentence split retain their cached translations', async () => {
+  const { gateway, cache } = fixture()
+  const texts = ['One long sentence.', 'Another long sentence.', 'The experiment continued while', 'we revised the model.']
+  const translations = ['第一句。补充。说明。', '第二句。限定。解释。', '我们继续实验。同时。', '我们修订了模型。']
+  texts.forEach((text, i) => cache.set('translation-v2|dsh|dsh:account:flash|zh-CN|' + text, translations[i]))
+  assert.deepEqual((await gateway.getCachedTranslations({ texts })).translations, translations)
+})

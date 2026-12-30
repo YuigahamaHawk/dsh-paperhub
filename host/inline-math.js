@@ -24,17 +24,7 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
   const prior = await existing(block)
   const {locations:rects,targets} = paragraphCropPlan(content,block,focusGaps && !force ? prior : null)
   if (!rects.length || rects.length > 4 || !Array.isArray(images) || images.length !== rects.length) throw new ReaderError('inline-image', 'The paragraph needs 1–4 original page crops')
-  let route = gateway.resolveFor('vision', ref)
-  if (route.kind === 'dsh') {
-    const catalog = await gateway.llm().listModels(route.provider)
-    const info = catalog.find(m => m.id === route.model)
-    if (info?.inputModalities && !info.inputModalities.includes('image')) {
-      const explicit = ref?.model || store.getSettings().ai.active.vision?.model
-      const automatic = !explicit && catalog.find(m => m.inputModalities?.includes('image'))
-      if (!automatic) throw new ReaderError('vision-unsupported', `model ${route.model} does not accept image input`)
-      route = { ...route, model: automatic.id, label: `${route.providerName} · ${automatic.id}` }
-    }
-  }
+  const route = await gateway.resolveVisionRoute(ref)
   const raws = images.map((image, index) => {
     if (image.page !== rects[index].page || JSON.stringify(image.rect) !== JSON.stringify(rects[index].rect)) throw new ReaderError('inline-image', 'Paragraph image location does not match its source')
     const raw = String(image.imageBase64 ?? '').replace(/^data:image\/jpeg;base64,/, '')
@@ -56,6 +46,7 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
       }
     }
   }
+  gateway.providerGuard?.check(route)
   const attachments = ctx.get?.('attachments')
   if (route.kind === 'dsh' && !attachments) throw new ReaderError('vision-unavailable', 'The image attachment service is unavailable')
   const saved = []
@@ -73,7 +64,7 @@ export async function refineInlineParagraph(gateway, { docId, blockId, source, i
     const result = await gateway.chat({
       system: INLINE_MATH_PROMPT,
       messages: [{ role: 'user', content: repair ? `${input}\nValidation failed: ${repair}\nPrevious response: ${previous}\nReturn the COMPLETE corrected formulas array. Copy exact formula source/context from the extracted paragraph; never include prose abbreviations as mathematics.` : input }],
-      images: saved, ref: { providerId: route.providerId, model: route.model },
+      images: saved, route,
       reasoningEffort: 'off',
       maxTokens: Math.min(12000, Math.max(4096, source.length * 3)), temperature: 0, signal, timeoutMs: 120000,
     })

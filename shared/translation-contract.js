@@ -1,6 +1,37 @@
 import { mathTokenIssue } from './inline-math.js'
 export const TRANSLATION_CACHE_VERSION = 2
 
+// A partial sentence can remain after a conservative layout fallback, or when
+// a single sentence exceeds the unit budget. Do not give the model both halves
+// as *separate* strings in one request: it can join them, then shift every
+// subsequent translation by one despite returning valid, consecutive indices.
+export function translationSeam(left, right) {
+  const tail = left.trimEnd(), head = right.trimStart()
+  if (!tail || !head) return false
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，、]$/u.test(tail) &&
+      /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(head)) return true
+  return /[\p{L}\p{N}][,\p{Pd}]?$/u.test(tail) && /^\p{Ll}/u.test(head)
+}
+
+// Only distrust a legacy pair when *both* cached rows overrun the source,
+// and an unfinished clause has become a complete sentence. One translated
+// sentence splitting into several is normal in isolation. Never guess which
+// translation to move, or invalidate the rest of a book.
+export function conflictingTranslationRows(texts, values) {
+  const stops = text => text.match(/[。！？]+|[.!?]+(?=\s|$)/gu)?.length ?? 0
+  const conflicts = new Set()
+  for (let i = 1; i < texts.length; i++) {
+    const left = values[i - 1], right = values[i]
+    if (!left || !right || !translationSeam(texts[i - 1], texts[i])) continue
+    if (!/[。！？.!?]["'”’»）)]?\s*$/u.test(left)) continue
+    if (stops(left) >= stops(texts[i - 1]) + 2 && stops(right) >= stops(texts[i]) + 2) {
+      conflicts.add(i - 1)
+      conflicts.add(i)
+    }
+  }
+  return conflicts
+}
+
 // Bound a unit by sentence/phrase, rather than allowing the model to return a
 // three-word heading as the translation of a whole page-long paragraph.
 // Slicing is lossless: every source character belongs to exactly one unit.

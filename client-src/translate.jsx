@@ -12,6 +12,7 @@ import { LANGUAGE_LABELS, clamp, clsx } from './util.js'
 import { translatableIndex } from '../shared/translation-blocks.js'
 import { DEEPSEEK_ACCOUNT_ROUTE } from '../shared/model-ref.js'
 import { TRANSLATION_ENGINES, translationEngineScope } from '../shared/translation-engines.js'
+import { isModelPaused, modelFailureCode, modelFailureMessage } from '../shared/model-failures.js'
 
 const h = React.createElement
 
@@ -33,6 +34,9 @@ const EMPTY_STATS = Object.freeze({
   chars: 0,
   usageChars: 0,
   model: '',
+  pausedCode: '',
+  resuming: false,
+  resumeError: '',
 })
 
 function sameStats(left, right) {
@@ -71,6 +75,21 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
   let disposed = false
   // Bumped when a new translation round starts (language change / clear): stale RPC results are dropped.
   let generation = 0
+  // Rapid tab returns can ask for the same thousand text lookups while the
+  // previous read is still running. Share only that read, never cache misses.
+  let pendingCacheRead
+  async function readCachedBatch(round, texts, targetLang, ref) {
+    const pending = pendingCacheRead
+    if (pending?.round === round && texts.length === pending.texts.length &&
+        texts.every((text, i) => text === pending.texts[i])) return pending.request
+    const read = { round, texts, request: api.rpc('ai.translationCache', { texts, targetLang, modelRef: ref }) }
+    pendingCacheRead = read
+    try { return await read.request }
+    finally { if (pendingCacheRead === read) pendingCacheRead = null }
+  }
+  // A pause belongs to this route, even if the language, viewport or block list changes.
+  // A single request can fail for many paragraphs. Only the host counts failed calls.
+  let pausedCode = '', resuming = false, resumeError = ''
 
   /** blockId -> { status:'loading'|'done'|'error', text?, cached?, model?, error? } —stable refs. */
   const entries = new Map()
@@ -117,6 +136,9 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       chars,
       usageChars: metrics.usageChars,
       model: metrics.model,
+      pausedCode,
+      resuming,
+      resumeError,
     }
   }
 
@@ -189,8 +211,8 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
   }
 
   function pump() {
-    if (disposed) return
-    while (activeBatches < concurrency && queue.length > 0) {
+    if (disposed || pausedCode) return
+    while (!pausedCode && activeBatches < concurrency && queue.length > 0) {
       // Send the current viewport together. Free request slots can handle the
       // rest without waiting for that batch to finish.
       const visible = viewport.filter(id => queued.has(id))
@@ -218,13 +240,19 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
   }
 
   function schedulePump() {
-    if (disposed || pumpTimer !== 0) return
+    if (disposed || pausedCode || pumpTimer !== 0) return
     // Let several IntersectionObserver callbacks accumulate before starting a batch; this avoids
     // paying a full model round-trip for a one-paragraph batch while scrolling.
     pumpTimer = setTimeout(() => {
       pumpTimer = 0
       pump()
     }, 40)
+  }
+
+  function recordFailure(id, source, failure) {
+    const code = modelFailureCode(failure)
+    if (isModelPaused(failure)) pausedCode = code
+    entries.set(id, { status: 'error', source, error: failure?.message ?? String(failure), code })
   }
 
   async function runBatch(ids) {
@@ -234,7 +262,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
     controllers.add(controller)
     for (const id of ids) {
       inFlight.add(id)
-      entries.set(id, {status:'loading'})
+      entries.set(id, {status:'loading', source:blockIndex.get(id)?.text})
     }
     refresh()
     const texts = ids.map((id) => blockIndex.get(id)?.text ?? '')
@@ -273,7 +301,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
         const id = ids[index], source = texts[index]
         if (completed.has(index) || blockIndex.get(id)?.text !== source) continue
         if (failures[index]) {
-          entries.set(id, {status:'error',source,error:failures[index].message ?? String(failures[index]),code:failures[index].code})
+          recordFailure(id, source, failures[index])
         } else {
           accept(index, translations[index] ?? '', cached[index], model)
           if (!completed.has(index)) entries.set(id, {status:'error',source,error:'The translation was empty. Retry this paragraph.'})
@@ -287,10 +315,9 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       if (model) metrics.model = model
     } catch (error) {
       if (!isCurrent()) return
-      const message = error?.message ?? String(error)
       for (const [index, id] of ids.entries()) {
         if (completed.has(index) || blockIndex.get(id)?.text !== texts[index]) continue
-        entries.set(id, {status:'error',source:texts[index],error:message,code:error?.code})
+        recordFailure(id, texts[index], error)
       }
     } finally {
       controllers.delete(controller)
@@ -302,6 +329,48 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       if (disposed) return
       refresh()
       pump()
+    }
+  }
+
+  // Only an explicit retry can release the pause. A paragraph retry must not
+  // quietly restart hundreds of queued translations in the background.
+  async function resume(onlyId) {
+    if (disposed || !pausedCode || resuming || activeBatches >= concurrency) return
+    const round = generation
+    const original = entries.get(onlyId)
+    resuming = true
+    resumeError = ''
+    refresh()
+    try {
+      if ('scope' in modelRef) await whenSettingsSaved?.()
+      if (disposed || generation !== round) return
+      await api.rpc('ai.resumeProvider', { task: 'translate', modelRef })
+      if (disposed || generation !== round) return
+      if (onlyId !== undefined) {
+        if (!blockIndex.has(onlyId) || entries.get(onlyId) !== original || queued.has(onlyId) || inFlight.has(onlyId)) return
+        if (original?.status === 'done') forced.add(onlyId)
+        else forced.delete(onlyId)
+        activeBatches++
+        await runBatch([onlyId])
+        if (disposed || generation !== round) return
+        if (!queue.length && !activeBatches && !statsSnapshot.errors) pausedCode = ''
+      } else {
+        pausedCode = ''
+        for (const [id, entry] of entries) {
+          if (entry.status !== 'error' || (!isModelPaused(entry) && !['model-auth', 'model-rate-transient'].includes(entry.code))) continue
+          entries.delete(id)
+          forced.delete(id)
+          enqueue(id, requested.get(id) === true)
+        }
+        schedulePump()
+      }
+    } catch (error) {
+      if (generation === round) resumeError = error?.message ?? String(error)
+    } finally {
+      if (generation === round && !disposed) {
+        resuming = false
+        refresh()
+      }
     }
   }
 
@@ -341,7 +410,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
     },
     /** Unsent automatic work stays in the toolbar progress, avoiding a spinner in every paragraph. */
     autoPending(blockId) {
-      return inFlight.has(blockId) || (queued.has(blockId) && requested.get(blockId) === false)
+      return inFlight.has(blockId) || (!pausedCode && queued.has(blockId) && requested.get(blockId) === false)
     },
     request(blockId) {
       enqueue(blockId)
@@ -377,15 +446,18 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       let count=0
       for(let start=0;start<ids.length;start+=1000){
         const slice=ids.slice(start,start+1000),texts=slice.map(id=>blockIndex.get(id)?.text??'')
-        const result=await api.rpc('ai.translationCache',{texts,targetLang:currentLang,modelRef:ref})
+        const result=await readCachedBatch(round,texts,currentLang,ref)
         if(disposed||generation!==round)return count
+        const before=count
         for(const [index,id] of slice.entries()){
           const value=result?.translations?.[index]
           if(typeof value!=='string'||!value.trim()||blockIndex.get(id)?.text!==texts[index]||inFlight.has(id)||forced.has(id)||entries.get(id)?.status==='done')continue
           entries.set(id,{status:'done',source:texts[index],text:value,cached:true,model:result.model??''});count++
         }
-        retainQueued(id => entries.get(id)?.status !== 'done')
-        refresh()
+        if (count !== before) {
+          retainQueued(id => entries.get(id)?.status !== 'done')
+          refresh()
+        }
       }
       return count
     },
@@ -395,7 +467,6 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
      */
     setBlocks(nextBlocks) {
       if (disposed) return
-      const previous = new Map(blockIndex)
       const nextIndex = translatableIndex(nextBlocks)
       blockIndex.clear()
       for (const [id, block] of nextIndex) blockIndex.set(id, block)
@@ -403,10 +474,11 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       for (const id of nextIndex.keys()) blockIds.push(id)
       // Keep translations whose block id and source text did not change. AI formula/layout passes
       // replace the content object frequently; clearing everything here would re-bill the document.
+      // Check the exact text that was submitted. A layout pass can reuse a
+      // block id (or mutate its backing object) for a longer joined paragraph.
       for (const [id, entry] of entries) {
-        const before = previous.get(id)
         const after = nextIndex.get(id)
-        if (before === undefined || after === undefined || before.text !== after.text) entries.delete(id)
+        if (!after || entry.source !== after.text) entries.delete(id)
       }
       retainQueued(id => nextIndex.has(id) && !entries.has(id))
       for (const id of requested.keys()) if (!nextIndex.has(id)) requested.delete(id)
@@ -418,6 +490,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
     retry(blockId) {
       if (disposed || !blockIndex.has(blockId)) return
       if (queued.has(blockId) || inFlight.has(blockId)) return
+      if (pausedCode) return resume(blockId)
       const retranslate = entries.get(blockId)?.status === 'done'
       entries.delete(blockId)
       isolated.add(blockId)
@@ -427,6 +500,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       enqueue(blockId)
       schedulePump()
     },
+    resume,
     setEnabled,
     toggle() {
       setEnabled(!enabled)
@@ -442,6 +516,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
       const ref = scopedTranslationRef(next, scope)
       if (JSON.stringify(ref) === JSON.stringify(modelRef)) return
       modelRef = ref
+      pausedCode = ''
       restartRequested()
     },
     setMode(nextMode) {
@@ -453,6 +528,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
     clear() {
       if (disposed) return
       generation += 1
+      pausedCode = ''; resuming = false; resumeError = ''
       for (const controller of controllers) controller.abort()
       entries.clear()
       queue.length = 0
@@ -493,6 +569,7 @@ export function createTranslationService({ api, settings, docId, blocks, onStats
 
   function restartRequested() {
     generation += 1
+    resuming = false; resumeError = ''
     for (const controller of controllers) controller.abort()
     entries.clear(); queue.length = 0; queued.clear(); forced.clear(); isolated.clear()
     metrics.cachedChars = 0
@@ -647,6 +724,9 @@ export function TranslateBar() {
 
   const retryFailed = () => {
     setMenuOpen(false)
+    if (stats.pausedCode) return void service.resume().then(() => {
+      if (service.stats.resumeError) actions?.toast?.(service.stats.resumeError, 'error')
+    })
     const ids = []
     try {
       for (const [id, entry] of service.entries ?? []) {
@@ -662,7 +742,12 @@ export function TranslateBar() {
   const toggleTitle = enabled ? t('reader.translation.off', 'Bilingual translation off') : t('reader.translation.on', 'Bilingual translation on')
   const cacheSaved = stats.cachedChars + stats.usageChars > 0 ? Math.round((stats.cachedChars / (stats.cachedChars + stats.usageChars)) * 100) : 0
   const usageTitle = `${progressLabel} · ${t('reader.translation.cachedChars', '{count} chars from cache', { count: stats.cachedChars })} · ${t('reader.translation.sent', '{count} chars sent', { count: stats.usageChars })}${cacheSaved > 0 ? ` · ${cacheSaved}% ${t('reader.translation.saved', 'saved')}` : ''}`
-  const busy = stats.loading > 0 || stats.queued > 0
+  const paused = Boolean(stats.pausedCode)
+  const busy = stats.loading > 0 || (!paused && stats.queued > 0) || stats.resuming
+  const resumeLabel = t('reader.translation.resume', 'Resume translation')
+  const retryHint = paused
+    ? [modelFailureMessage({ code: stats.pausedCode }, t), stats.resumeError, resumeLabel].filter(Boolean).join('\n')
+    : `${t('reader.translation.retry', 'Retry')} · ${stats.errors}`
 
   return h(
     'div',
@@ -680,21 +765,23 @@ export function TranslateBar() {
       },
       progressLabel,
     ),
-    enabled && stats.errors > 0
+    enabled && (stats.errors > 0 || paused)
       ? h(
           'button',
           {
             type: 'button',
             className: 'dr-chip',
-            title: `${t('reader.translation.retry', 'Retry')} · ${stats.errors}`,
+            title: retryHint,
+            'aria-label': retryHint,
+            disabled: paused && busy,
             onClick: retryFailed,
             style: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent)', padding: '2px 7px' },
           },
           h(IconRefresh, { size: 12 }),
-          h('span', null, String(stats.errors)),
+          h('span', null, paused ? resumeLabel : String(stats.errors)),
         )
       : null,
-    enabled && settings?.ai?.translate?.auto === false && stats.total > 0 && stats.done === 0 && stats.queued === 0 && stats.loading === 0
+    enabled && !paused && settings?.ai?.translate?.auto === false && stats.total > 0 && stats.done === 0 && stats.queued === 0 && stats.loading === 0
       ? h(
           Button,
           { size: 'sm', variant: 'ghost', icon: h(IconZap, { size: 14 }), onClick: translateAll, title: t('reader.translation.all', 'Translate the entire document') },
@@ -735,8 +822,11 @@ export function TranslateBar() {
         h('div', { style: { height: 1, background: 'var(--dsw-alias-border-l1)', margin: '5px 3px' } }),
         h('div', { style: { padding: '2px 7px 6px' } }, h(SegmentedControl, { size: 'sm', value: currentMode, onChange: pickMode, options: [{ value: 'bilingual', label: t('reader.translation.mode.bilingual', 'Bilingual') }, { value: 'replace', label: t('reader.translation.mode.replace', 'Translated') }] })),
         h('div', { style: { height: 1, background: 'var(--dsw-alias-border-l1)', margin: '3px 3px 5px' } }),
-        h(MenuItem, { icon: h(IconZap, { size: 14 }), onClick: translateAll, disabled: stats.total === 0 }, t('reader.translation.all', 'Translate the entire document')),
-        stats.errors > 0 ? h(MenuItem, { icon: h(IconRefresh, { size: 14 }), onClick: retryFailed }, t('reader.translation.retryFailed', 'Retry failed passages ({count})', { count: stats.errors })) : null,
+        paused ? h('div', { role: 'status', style: { padding: '4px 9px', fontSize: 12, overflowWrap: 'anywhere' } },
+          stats.resumeError || modelFailureMessage({ code: stats.pausedCode }, t))
+          : h(MenuItem, { icon: h(IconZap, { size: 14 }), onClick: translateAll, disabled: stats.total === 0 }, t('reader.translation.all', 'Translate the entire document')),
+        paused || stats.errors > 0 ? h(MenuItem, { icon: h(IconRefresh, { size: 14 }), onClick: retryFailed, disabled: paused && (busy || !enabled) },
+          paused ? resumeLabel : t('reader.translation.retryFailed', 'Retry failed passages ({count})', { count: stats.errors })) : null,
       ),
     ),
     enabled && stats.total > 0 && stats.done === stats.total && stats.errors === 0

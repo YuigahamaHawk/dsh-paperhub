@@ -53,6 +53,10 @@ function mergeGroups(blocks, groups, headings) {
     anchor.text = joinText(members)
     if(group.parserSpans){const record=parserInlineMath(anchor.text,group.parserSpans,group.parserVersion,{keepUnresolved:true});if(record)anchor.parserInlineMath=record}
     anchor.kind = group.kind ?? 'paragraph'
+    if (group.mediaFallback) {
+      anchor.originalFigurePage = true
+      anchor.mediaFallback = true
+    }
     if (anchor.kind === 'paragraph') {
       // A bookmark or caption repair can split the original group. Its
       // continuation applies only to the piece that still owns its first run.
@@ -106,11 +110,15 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
   if (!content || !Array.isArray(content.pages)) return { content, regions: 0, created: 0, captions: 0, pages: 0 }
   const next = { ...content, pages: [...content.pages] }
   let regions = 0, created = 0, captions = 0, pages = 0
-  for (const answer of result?.pages ?? []) {
-    if (answer?.error || (answer?.regions !== undefined && !Array.isArray(answer.regions))) continue
+  for (const checked of result?.pages ?? []) {
+    const partial = Boolean(checked?.error && checked.original && Array.isArray(checked.mediaFallback?.regions))
+    if (checked?.error && !partial) continue
+    const answer = partial ? { ...checked, ...checked.mediaFallback } : checked
+    if (answer?.regions !== undefined && !Array.isArray(answer.regions)) continue
     const index = next.pages.findIndex(page => Number(page.n) === Number(answer.n))
     if (index === -1) continue
     const page = { ...next.pages[index] }
+    if (partial && page.vision?.version === VISION_LAYOUT_VERSION && page.vision.mediaContract && page.blocks?.length) continue
     next.pages[index] = page
     const source = answer.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? (page.blocks ?? []).filter(block => !block.visionGenerated)
     if (answer.sourceBlocks) {
@@ -129,6 +137,9 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
     const paragraphIds = [...(answer.paragraphs ?? []).flat(), ...(answer.captionFixes ?? []).map(fix => fix.id), ...(answer.regions ?? []).filter(region => region.renderAs === 'text').flatMap(region => region.candidateIds ?? [])]
     const textIds = new Set([...(answer.textBlocks ?? []).filter(group => group.kind !== 'artifact').flatMap(group => group.ids ?? []), ...paragraphIds])
     const excludedIds = new Set([...(answer.textBlocks ?? []).flatMap(group => group.ids ?? []), ...paragraphIds, ...captionIds])
+    // On a partially verified page, don't let an approximate box take the
+    // labels or other glyphs explicitly assigned to another region.
+    const claimedIds = partial && new Set(answer.regions.flatMap(region => region.candidateIds ?? []))
     for (const [index, region] of (answer.regions ?? []).entries()) {
       const bbox = validBox(region?.bbox)
       if (!bbox || !VISUAL_KINDS.has(region?.kind) || Number(region.confidence ?? 1) < 0.65 || region.renderAs === 'text') continue
@@ -150,7 +161,8 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
       if (!target) target = blocks.filter(block => isImage(block) && !used.has(block.id) && coverage(rectOf(block), rect) > 0.35).sort((a,b) => coverage(rectOf(b), rect) - coverage(rectOf(a), rect))[0]
       const id = target?.id ?? `p${page.n}vision${index + 1}`
       if (!target) created++
-      const inside = blocks.filter(block => !captionIds.has(block.id) && !textIds.has(block.id) && !used.has(block.id) && rectOf(block) && coverage(rectOf(block), rect) > 0.85)
+      const inside = blocks.filter(block => !captionIds.has(block.id) && !textIds.has(block.id) && !used.has(block.id) &&
+        !(claimedIds && claimedIds.has(block.id)) && rectOf(block) && coverage(rectOf(block), rect) > 0.85)
       const members = [...new Map([...owned, ...inside, ...(target ? [target] : [])].map(block => [block.id, block])).values()]
       for (const block of members) { used.add(block.id); consumed.add(block.id) }
       const asset = {
@@ -162,7 +174,11 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
         confidence: Number(region.confidence ?? 1), sourceIds: members.flatMap(block => block.sourceIds ?? [block.id]),
         visionRect: { x: bbox[0], y: bbox[1], w: bbox[2] - bbox[0], h: bbox[3] - bbox[1] },
       }
-      if (region.kind === 'table') {
+      if (partial && region.mediaFallback) {
+        asset.kind = 'pageFigure'
+        asset.structure = undefined
+        asset.mediaFallback = true
+      } else if (region.kind === 'table') {
         if (region.continuesPreviousTable) asset.continuesPreviousTable = true
         if (region.captionId && !byId.has(region.captionId)) asset.remoteTableCaption = true
       }
@@ -235,9 +251,10 @@ export function applyVisionLayout(content, result, { pageSummaries, bookmarkTarg
       blocks.splice(at, 0, block)
     }
     page.blocks = orderCaptionPairs(blocks)
-    page.layoutFailed=false
-    page.layoutError=undefined
+    page.layoutFailed = partial
+    page.layoutError = partial ? checked.error : undefined
     page.vision = { version: VISION_LAYOUT_VERSION, engine:answer.source??'vision',at: Date.now(), cached: answer.cached === true, model: result.model ?? '', evidence: answer.evidence ?? null, request: answer.request ?? null, regions: assets.length, mediaContract: answer.mediaContract }
+    if (partial) page.vision.mediaFallback = true
     if (answer.source === 'mineru') page.vision.bodyTailSourceId = answer.bodyTailSourceId ?? null
     pages++
   }

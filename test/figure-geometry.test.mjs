@@ -5,6 +5,8 @@ import { constrainMediaCaptions, pairCheckedMedia } from '../client-src/layout-c
 import { includeNativeCaptionLabels, parserHasBareCaptionLabel } from '../client-src/pdf-caption-labels.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
 import { cropRegionCanvas } from '../client-src/region-crop.js'
+import { runVisualLayout } from '../client-src/layout-pipeline.js'
+import { buildMediaIndex, mediaCatalog } from '../shared/media-index.js'
 
 const size = 1000
 function raster(boxes) {
@@ -24,6 +26,90 @@ function verifyCaptions(blocks, regions, ink, links) {
   return constrainMediaCaptions({ n: 1, sourceBlocks: blocks }, { n: 1, regions, textBlocks }, ink, links)
 }
 const caption = (id, text, box) => ({ ...source(id, text, box), kind: 'caption' })
+
+for (const engine of ['vision', 'mineru']) for (const kind of ['figure', 'table']) {
+  test(`${engine} preserves prose and a separately verified figure alongside an unpaired ${kind}`, async () => {
+    const boxes = [[.1,.07,.8,.10], [.1,.16,.8,.30], [.1,.31,.8,.34], [.1,.60,.8,.73], [.1,.80,.8,.82]]
+    const blocks = [
+      source('intro','The input is collected before each trial.', boxes[0]),
+      source('plot','Signal A', boxes[1]),
+      caption('label','Figure 1. A trace of the signal.', boxes[2]),
+      source('excerpt','Signal B', boxes[3]),
+      source('end','This discussion should remain selectable.', boxes[4]),
+    ]
+    const content = {kind:'pdf', pageCount:1, pages:[{n:1,sourceBlocks:blocks,blocks}]}
+    const original = structuredClone(content)
+    const answer = {n:1, regions:[
+      {kind:'figure', bbox:boxes[1], candidateIds:['plot'], captionId:'label'},
+      {kind, bbox:boxes[3], candidateIds:['excerpt']},
+    ],textBlocks: [0,2,4].map(i => ({kind:blocks[i].kind, ids:[blocks[i].id]}))}
+    const item = (i, type) => ({type, index:i, bbox:boxes[i], content:blocks[i].text})
+    const parsed = {page_idx:0, blocks:[
+      item(0,'text'), {...item(1,'image'), content:[item(1,'image_body'),item(2,'image_caption')]},
+      item(3,kind === 'table' ? 'table' : 'image'), item(4,'text'),
+    ]}
+    const checkpoints = []
+    const api = {
+      async rpc(method, params) {
+        if (method === 'parser.status') return {engine}
+        if (method === 'content.beginLayout') return {runId:'local'}
+        if (method === 'content.saveLayoutPage') { checkpoints.push(params); return {ok:true} }
+      },
+      async stream(method) {
+        assert.equal(method, engine === 'mineru' ? 'parser.parse' : 'ai.visionLayout')
+        return engine === 'mineru' ? {middle:{pages:[parsed]}} : {model:'test', pages:[answer]}
+      },
+    }
+    const options = {api, content, doc:{id:'partial'}, renderPages:async ({onPage}) => onPage({n:1,candidates:blocks}),
+      renderInkPages:async () => {}}
+    const result = await runVisualLayout(options)
+    assert.equal(result.complete, false)
+    assert.equal(result.content.visionLayoutPages, 0)
+    assert.equal(result.content.visionLayoutStatus, 'partial')
+    assert.match(result.errors[0].message, /unique caption/)
+    const page = result.content.pages[0]
+    assert.equal(page.vision.mediaFallback, true)
+    assert.equal(page.vision.mediaContract, false)
+    assert.equal(page.layoutFailed, true)
+    assert.deepEqual(page.blocks.map(b => b.kind), ['paragraph','figure','caption','pageFigure','paragraph'])
+    assert.equal(page.blocks[0].text, blocks[0].text)
+    assert.equal(page.blocks[4].text, blocks[4].text)
+    const excerpt = page.blocks[3]
+    assert.equal(excerpt.mediaFallback, true)
+    assert.equal(excerpt.captionId, undefined)
+    assert.ok(excerpt.cropRect.h < .2)
+    assert.deepEqual(page.blocks.flatMap(b => b.sourceIds), blocks.map(b => b.id))
+    const entries = buildMediaIndex(page.blocks)
+    assert.equal(entries.find(e => e.id === 'excerpt').caption, '')
+    assert.deepEqual(mediaCatalog(entries).map(e => e.id), ['plot'])
+    if (engine === 'vision') {
+      assert.equal(checkpoints.length, 1)
+      assert.equal(checkpoints[0].meta.visionLayoutErrors[0].page, 1)
+      assert.equal(checkpoints[0].page.vision.mediaFallback, true)
+    }
+    const retry = await runVisualLayout({...options, content:result.content, retryFailed:true})
+    assert.deepEqual(retry.content.pages[0].blocks, page.blocks)
+    assert.deepEqual(content, original)
+  })
+}
+
+test('a caption without any crop keeps its own anchor and a link to the original, without replacing an accepted page', () => {
+  const blocks = [caption('cap','Table 3. Summary.',[.1,.12,.6,.14]), source('prose','A detailed comparison follows.',[.1,.6,.7,.63])]
+  const checked = verifyCaptions(blocks, [])
+  assert.match(checked.error, /table for its caption/)
+  const content = {pages:[{n:1, sourceBlocks:blocks, blocks}]}
+  const partial = applyVisionLayout(content, {pages:[checked]}).content.pages[0]
+  assert.equal(partial.blocks[0].originalFigurePage, true)
+  assert.equal(partial.blocks[0].kind, 'caption')
+  assert.equal(partial.blocks[1].text, blocks[1].text)
+  assert.equal(buildMediaIndex(partial.blocks).length, 0)
+  const fixed = verifyCaptions(blocks, [{kind:'table', bbox:[.1,.15,.6,.40], captionId:'cap'}])
+  const accepted = applyVisionLayout({pages:[partial]}, {pages:[fixed]}).content.pages[0]
+  assert.equal(accepted.layoutFailed, false)
+  assert.equal(accepted.vision.mediaContract, true)
+  assert.ok(accepted.blocks.every(b => !b.mediaFallback))
+  assert.equal(applyVisionLayout({pages:[accepted]}, {pages:[checked]}).content.pages[0], accepted)
+})
 
 test('inline panel markers stay in the printed caption when PDF text runs split at each marker', () => {
   const sourceBlocks = [

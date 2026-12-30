@@ -1,6 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {parserInlineMath,contentInlineRecords} from '../shared/parser-inline.js'
+import {parserInlineMath,contentInlineRecords,indexInlineRecords,inlineRecordUpdates} from '../shared/parser-inline.js'
+import {ReaderStore} from '../host/store.js'
+import {createRpcSurface} from '../host/rpc.js'
 import {validateInlineMath,protectInlineMath,translatedMathSegments,inlineMathBatchBlocks,markUncoveredInlineMath} from '../shared/inline-math.js'
 import {readInlineRecord,combineInlineRecords} from '../shared/inline-math-record.js'
 import {applyLayoutPlan} from '../client-src/layout-plan.js'
@@ -37,6 +39,42 @@ test('saved user toggles override matching parser records while stale records ca
  const text='The expression x i is defined here.',seed=parserInlineMath(text,[t('The expression '),m('x_i'),t(' is defined here.')]),content={pages:[{blocks:[{id:'a',text,parserInlineMath:seed}]}]}
  assert.equal(contentInlineRecords(content,{a:{...seed,enabled:false}}).a.enabled,false)
  assert.equal(contentInlineRecords(content,{a:{...seed,source:'old source',enabled:false}}).a.enabled,true)
+})
+
+test('reader inline lookup skips a second document read and matches the legacy merged answer', async () => {
+  const text = 'The expression x i is defined here.'
+  const seed = parserInlineMath(text, [t('The expression '),m('x_i'),t(' is defined here.')])
+  const content = {pages:[{blocks:[{id:'a',text,parserInlineMath:seed},{id:'b',text,parserInlineMath:seed}]}]}
+  let reads = 0
+  const store = Object.assign(Object.create(ReaderStore.prototype), {
+    async init() {},
+    async getContent() { reads++; return content },
+    async getInlineMath() { return {a:{...seed,enabled:false}, removed:seed} }
+  })
+  const {unary} = createRpcSurface({store,ai:{},zotero:{},parser:{}})
+  const sparse = await unary['inline.list']({id:'test',storedOnly:true})
+  assert.equal(reads,0)
+  assert.equal(sparse.storedOnly,true)
+  assert.equal(sparse.blocks.b,undefined)
+  const index = indexInlineRecords(content)
+  const updates = inlineRecordUpdates(index, sparse.blocks, sparse.storedOnly)
+  assert.deepEqual(Object.keys(updates),['a'])
+  assert.equal(updates.a.enabled,false)
+  const old = await unary['inline.list']({id:'test'})
+  assert.equal(reads,1)
+  assert.deepEqual({...index.parser,...updates},old.blocks)
+  assert.deepEqual(inlineRecordUpdates(index,old.blocks,old.storedOnly === true),old.blocks)
+})
+
+test('manual math for a shorter source cannot override its joined display paragraph', () => {
+  const text = 'The expression x i is defined here.'
+  const manual = parserInlineMath(text, [t('The expression '),m('x_i'),t(' is defined here.')])
+  const joined = text + ' The next page continues.'
+  const seed = parserInlineMath(joined, [t('The expression '),m('x_i'),t(' is defined here. The next page continues.')])
+  const index = indexInlineRecords({pages:[{blocks:[{id:'a',text:joined,parserInlineMath:seed}]}]})
+  assert.deepEqual(inlineRecordUpdates(index,{a:{...manual,enabled:false}},true),{})
+  assert.deepEqual(inlineRecordUpdates(index,{},true),{})
+  assert.equal(protectInlineMath(index.parser.a),'The expression ⟦DSHMATH_A⟧ is defined here. The next page continues.')
 })
 
 const before = 'The source expression ', after = ' is shown in this paragraph.'

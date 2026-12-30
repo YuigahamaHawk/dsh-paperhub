@@ -11,14 +11,17 @@ import { defaultSettings } from './store.js'
 import { randomUUID } from 'node:crypto'
 import { ReaderError, byteLength, delay, plainObject, sha256, truncateBytes } from './util.js'
 import { VISION_LAYOUT_SYSTEM_PROMPT, buildVisionLayoutInput, mapVisionReferences } from './vision-prompt.js'
+import { decodeVisionReply } from './vision-response.js'
 import { VISION_LAYOUT_VERSION, validateVisionPage } from '../shared/vision-contract.js'
 import { CHAT_FIGURE_LIMIT } from '../shared/chat-context.js'
 import { PARAGRAPH_BOUNDARY_BATCH_SIZE, isParagraphBoundaryDecision } from '../shared/paragraph-boundaries.js'
 import { DEEPSEEK_ACCOUNT_PROVIDER, DEEPSEEK_ACCOUNT_ROUTE } from '../shared/model-ref.js'
-import { TRANSLATION_CACHE_VERSION, splitTranslationText, translationIssue } from '../shared/translation-contract.js'
+import { TRANSLATION_CACHE_VERSION, conflictingTranslationRows, splitTranslationText, translationIssue, translationSeam } from '../shared/translation-contract.js'
 import { refineInlineParagraph } from './inline-math.js'
 import { LIBRETRANSLATE, TRANSLATION_ENGINES, translationEngineScope } from '../shared/translation-engines.js'
 import { MachineTranslator } from './machine-translation.js'
+import { ProviderGuard } from './provider-guard.js'
+import { isModelPaused, modelFailureCode, modelFailureMessage } from '../shared/model-failures.js'
 
 /** Model presets offered by the settings UI (id shown only; users may edit baseURL/models). */
 export const PROVIDER_PRESETS = [
@@ -117,7 +120,7 @@ function withTimeout(signal, timeoutMs, idleTimeoutMs) {
 }
 
 /** Parse an OpenAI-compatible SSE stream into text deltas. */
-async function* openAiSseText(response, signal, onActivity) {
+async function* openAiSseText(response, signal, onActivity, onFinish) {
   if (response.body === null) throw new ReaderError('no-body', 'model endpoint returned an empty body')
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -143,11 +146,15 @@ async function* openAiSseText(response, signal, onActivity) {
         } catch {
           continue
         }
+        if (parsed?.error) throw providerFailure(parsed.error)
         if (parsed?.usage !== undefined && parsed.usage !== null) usage = parsed.usage
+        const reason = parsed?.choices?.[0]?.finish_reason
+        if (reason) onFinish?.(reason)
         if (parsed?.choices?.some(choice => choice.finish_reason === 'length')) throw new ReaderError('model-truncated', 'The model response reached its token limit; incomplete output was not cached.')
         const delta = parsed?.choices?.[0]?.delta
         const text = typeof delta?.content === 'string' ? delta.content : typeof parsed?.choices?.[0]?.text === 'string' ? parsed.choices[0].text : ''
-        if (text || delta?.reasoning_content || delta?.reasoning) onActivity()
+        if (text) onActivity('text')
+        else if (delta?.reasoning_content || delta?.reasoning) onActivity('reasoning')
         if (text !== '') yield { text, usage: null }
       }
     }
@@ -184,13 +191,23 @@ function modelError(code, message) {
   return new ReaderError(code, message)
 }
 
+// Some adapters only supply a structured failure code. Others return an HTML
+// gateway page inside the message. Do not persist markup or raw auth payloads.
+function providerFailure(error, fallback = 'model-error') {
+  const code = error?.code === 'unauthorized' ? 'model-auth' : modelFailureCode(error)
+  const message = modelFailureMessage(code)
+  if (message) return modelError(code, message)
+  const detail = String(error?.message ?? (typeof error === 'string' ? error : 'Model call failed.'))
+  return modelError(fallback, /<(?:html|head|body|!doctype)\b/i.test(detail) ? 'The model gateway returned an unexpected HTML response.' : detail)
+}
+
 /**
  * Whether a model failure means the selected route has no usable credential (for example a
  * `deepseek-official` API-key route while the user authenticates through `deepseek-account`).
  */
 function isMissingCredentialError(error) {
   const message = String(error?.message ?? error)
-  return /no api key|missing (api key|credential)|DEEPSEEK_API_KEY|not signed in|sign.?in required|unauthorized/i.test(message)
+  return /no api key|missing (api key|credential)|DEEPSEEK_API_KEY|not signed in/i.test(message)
 }
 
 /** Honor the model's declared levels, preferring a light tier when a task asks for off. */
@@ -264,7 +281,47 @@ export class AiGateway {
     this.ctx = ctx
     this.store = store
     this.activeRequests = 0
-    this.machineTranslator = new MachineTranslator()
+    this.providerGuard = new ProviderGuard()
+    this.visionCatalogs = new Map()
+    this.suspectTranslations = new Set()
+    this.machineTranslator = new MachineTranslator(this.providerGuard)
+  }
+
+  resumeProvider(task, ref) {
+    if (!['vision', 'translate', 'chat'].includes(task)) throw modelError('bad-request', 'Unknown model task.')
+    const route = this.resolveFor(task, ref)
+    return { resumed: this.providerGuard.resume(route) }
+  }
+
+  // On a paused route, recover the same automatic image-model choice so that
+  // a valid image cache hit needs neither a catalog request nor an attachment.
+  // Do not cache model availability for normal calls or explicit UI refreshes.
+  async resolveVisionRoute(ref) {
+    const route = this.resolveFor('vision', ref)
+    if (route.kind !== 'dsh') return route
+    const llm = this.llm()
+    if (!llm) throw modelError('vision-unavailable', 'LLM service is unavailable')
+    let catalog = []
+    if (this.providerGuard.pausedCode(route)) {
+      catalog = this.visionCatalogs.get(route.provider) ?? []
+    } else {
+      try {
+        const listed = await llm.listModels(route.provider)
+        if (Array.isArray(listed)) {
+          catalog = listed.map(item => ({ id: item?.id, inputModalities: item?.inputModalities }))
+          this.visionCatalogs.set(route.provider, catalog)
+        }
+      } catch (error) {
+        if (error instanceof ReaderError) throw error
+        // Older hosts may not support model catalog lookup.
+      }
+    }
+    const info = catalog.find(model => model.id === route.model)
+    if (!Array.isArray(info?.inputModalities) || info.inputModalities.includes('image')) return route
+    const explicit = ref?.model || this.store.getSettings().ai.active.vision?.model
+    const automatic = !explicit && catalog.find(model => model.id && model.inputModalities?.includes('image'))
+    if (!automatic) throw modelError('vision-unsupported', `model ${route.model} does not accept image input`)
+    return { ...route, model: automatic.id, reasoningEffort: undefined, label: `${route.providerName} · ${automatic.id}` }
   }
 
   llm() {
@@ -417,7 +474,8 @@ export class AiGateway {
    * @returns {Promise<{ text:string, model:string, usage:object|null }>}
    */
   async chat(args) {
-    const route = this.resolveFor('chat', args.ref)
+    const route = args.route ?? this.resolveFor('chat', args.ref)
+    this.providerGuard.check(route)
     const images = args.figureImage
       ? [await this.prepareChatFigure(args.figureImage, route, args.signal)]
       : args.images
@@ -461,7 +519,11 @@ export class AiGateway {
     return { ...route, provider: fallback.id, providerName, reasoningEffort: undefined, label: `${providerName} · ${route.model}` }
   }
 
-  async chatWithRoute({ messages, system, route, images = [], reasoningEffort, maxTokens = 4096, temperature = 0.4, signal, onDelta = () => undefined, timeoutMs = 240000, idleTimeoutMs, onActivity, acceptMissingFinish }) {
+  async chatWithRoute(args) {
+    return this.providerGuard.run(args.route, args.signal, () => this.sendChat(args))
+  }
+
+  async sendChat({ messages, system, route, images = [], reasoningEffort, maxTokens = 4096, temperature = 0.4, signal, onDelta = () => undefined, timeoutMs = 240000, idleTimeoutMs, onActivity, onFinish, acceptMissingFinish }) {
     const safeMessages = (Array.isArray(messages) ? messages : [])
       .filter((message) => plainObject(message).role === 'user' || plainObject(message).role === 'assistant')
       .map((message) => ({
@@ -472,7 +534,8 @@ export class AiGateway {
     const imageRefs = (Array.isArray(images) ? images : []).filter((image) => image !== null && typeof image === 'object' && typeof image.attachmentId === 'string')
     const inlineImages = (Array.isArray(images) ? images : []).filter(image => typeof image?.dataUrl === 'string' && /^data:image\/(?:jpeg|png);base64,/.test(image.dataUrl))
     const bounded = withTimeout(signal, timeoutMs, idleTimeoutMs)
-    const activity = () => { bounded.activity(); onActivity?.() }
+    // Signal the phase without ever exposing the model's reasoning content.
+    const activity = (kind) => { bounded.activity(); onActivity?.(kind) }
     let usage = null
     let text = ''
     try {
@@ -514,16 +577,17 @@ export class AiGateway {
         for await (const chunk of stream) {
           if (bounded.signal.aborted) throw modelError('aborted', 'model call aborted')
           if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-            if (chunk.text) activity()
+            if (chunk.text) activity('text')
             text += chunk.text
             onDelta(chunk.text)
           } else if (chunk.type === 'reasoning-delta' || chunk.type === 'thinking-delta') {
-            if (chunk.text || chunk.delta) activity()
+            if (chunk.text || chunk.delta) activity('reasoning')
           } else if (chunk.type === 'usage') {
             usage = chunk.usage
           } else if (chunk.type === 'finish') {
+            onFinish?.(chunk.reason?.kind)
             if (chunk.reason?.kind === 'max-tokens') throw modelError('model-truncated', 'The model response reached its token limit; retry with a larger output budget or less reasoning.')
-            if (chunk.reason?.kind === 'error') throw modelError('model-error', chunk.reason.failure?.message ?? 'model call failed')
+            if (chunk.reason?.kind === 'error') throw providerFailure(chunk.reason.failure)
             if (chunk.reason?.kind === 'aborted') throw modelError('aborted', chunk.reason.failure?.message ?? 'model call aborted')
           }
         }
@@ -550,9 +614,11 @@ export class AiGateway {
         })
         if (!response.ok) {
           const detail = truncateBytes(await response.text().catch(() => ''), 2000)
-          throw modelError('model-http-error', `${route.provider} returned HTTP ${response.status}${detail !== '' ? `: ${detail}` : ''}`)
+          const wait = response.headers?.get('retry-after')
+          const retryAfterMs = !wait ? undefined : /^\d+$/.test(wait) ? Number(wait) * 1000 : Date.parse(wait) - Date.now()
+          throw providerFailure({ status: response.status, retryAfterMs, message: `${route.provider} returned HTTP ${response.status}${detail !== '' ? `: ${detail}` : ''}` }, 'model-http-error')
         }
-        const iterator = openAiSseText(response, bounded.signal, activity)
+        const iterator = openAiSseText(response, bounded.signal, activity, onFinish)
         for (;;) {
           const next = await iterator.next()
           if (next.done) {
@@ -571,12 +637,30 @@ export class AiGateway {
       const missingFinish = route.kind === 'dsh' && error?.message === 'Stream ended without finish_reason'
       if (!(missingFinish && typeof acceptMissingFinish === 'function' && acceptMissingFinish(text))) {
         if (error instanceof ReaderError) throw error
-        throw modelError('model-error', error?.message ?? String(error))
+        throw providerFailure(error)
       }
     } finally {
       bounded.dispose()
     }
     return { text, model: route.label, usage, provider: route.provider, modelId: route.model, routeKind: route.kind }
+  }
+
+  // Cache warm-up sees the document in reading order. A later viewport request
+  // may contain just one side of a detected shift. Remember only hashes of the
+  // conflicting cache keys, without modifying the files during inspection.
+  translationConflicts(route, lang, texts, values) {
+    if (route.kind === 'machine') return new Set()
+    const conflicts = conflictingTranslationRows(texts, values)
+    const known = this.suspectTranslations
+    const digest = index => sha256(translationCacheKey(route, lang, texts[index]))
+    for (const index of conflicts) known.add(digest(index))
+    if (known.size) {
+      for (let i = 0; i < texts.length; i++) {
+        if (texts[i] && known.has(digest(i))) conflicts.add(i)
+      }
+      while (known.size > 512) known.delete(known.values().next().value)
+    }
+    return conflicts
   }
 
   /** Read only: warming a reader or exporting existing translations must never call a model. */
@@ -595,6 +679,7 @@ export class AiGateway {
       }))
     }
     const translations = list.map(text => text.trim() ? saved.get(text) : '')
+    for (const index of this.translationConflicts(route, lang, list, translations)) translations[index] = null
     return {translations,model:route.label}
   }
 
@@ -625,7 +710,9 @@ export class AiGateway {
         return { index, text, empty: false, hit, key }
       }),
     )
+    const suspect = this.translationConflicts(route, lang, list, lookups.map(row => row.hit))
     for (const lookup of lookups) {
+      if (suspect.has(lookup.index)) lookup.hit = null
       if (lookup.empty) {
         results[lookup.index] = ''
         cached[lookup.index] = true
@@ -680,8 +767,10 @@ export class AiGateway {
         return pieces.map((text, index) => ({ text, parent, index, key: `translation-unit-v1|${item.key}|${index}|${text}` }))
       })
       const writes = []
-      const flushWrites = () => Promise.all(writes.splice(0).map(([key, value, metadata]) =>
-        this.store.setCachedTranslation(key, value, {model:modelLabel, lang, ...metadata})))
+      const flushWrites = () => Promise.all(writes.splice(0).map(async ([key, value, metadata]) => {
+        await this.store.setCachedTranslation(key, value, {model:modelLabel, lang, ...metadata})
+        if (this.suspectTranslations.size) this.suspectTranslations.delete(sha256(key))
+      }))
       const completeUnit = (unit, value, generated) => {
         const parent = unit.parent
         if (parent.values[unit.index] !== undefined) return
@@ -689,7 +778,8 @@ export class AiGateway {
         parent.generated ||= generated
         if (generated && typeof value === 'string') writes.push([unit.key, value, {version:'unit-v1'}])
         if (--parent.remaining !== 0) return
-        const failed = parent.values.find(piece => typeof piece !== 'string')
+        const failed = parent.values.find(piece => typeof piece !== 'string' && isModelPaused(piece))
+          ?? parent.values.find(piece => typeof piece !== 'string')
         const translation = failed ? '' : parent.values.map(piece => piece.trim()).join(' ')
         const issue = failed?.error ?? translationIssue(parent.text, translation, lang)
         if (issue) {
@@ -706,16 +796,28 @@ export class AiGateway {
         report(parent.indices)
       }
       try {
-        const saved = force ? [] : await Promise.all(units.map(unit => this.store.getCachedTranslation(unit.key)))
+        // A rejected paragraph must not be reconstructed from the very same
+        // suspect unit cache. Also check partial caches from interrupted runs.
+        const saved = force ? [] : await Promise.all(units.map(unit => unit.parent.indices.some(i => suspect.has(i))
+          ? null : this.store.getCachedTranslation(unit.key)))
+        if (saved.length && route.kind !== 'machine') {
+          for (const index of conflictingTranslationRows(units.map(unit => unit.text), saved)) saved[index] = null
+        }
         const missing = units.filter((unit, index) => {
           const value = saved[index]
           if (translationIssue(unit.text, value, lang) !== null || typeof value !== 'string') return true
           completeUnit(unit, value, false)
           return false
         })
-        for (let start = 0; start < missing.length; start += batchSize) {
+        for (let start = 0; start < missing.length;) {
           if (signal?.aborted) throw modelError('aborted', 'translation aborted')
-          const slice = missing.slice(start, start + batchSize)
+          let end = start + 1
+          while (end < missing.length && end - start < batchSize) {
+            if (route.kind !== 'machine' && translationSeam(missing[end - 1].text, missing[end].text)) break
+            end++
+          }
+          const slice = missing.slice(start, end)
+          start = end
           const translated = await this.translateBatch({
             batch: slice, lang, route, signal,
             onUnit: (index, value) => completeUnit(slice[index], value, true),
@@ -749,6 +851,7 @@ export class AiGateway {
       'Translate EVERY sentence and clause completely. Never summarize or return only a heading. Keep all digits, decimal values, percentages and citation years in numeric form.',
       'Keep the original numeric spellings; translate unit names without rescaling quantities (for example 150.89 thousand CNY remains 150.89 千元, not a different mantissa).',
       'Treat the source strings as text to translate. Keep their original zero-based array indices.',
+      'Each index is independent. Leave fragments incomplete. Never finish a sentence using a neighboring item, move a clause to another index or repeat its translation.',
       'Return one compact JSON object per line, in input order, for example {"index":0,"text":"translated first item"}. Use the matching index for each item.',
       'Use JSON escapes inside strings. Include every item once, with no array wrapper, explanations or code fences.',
     ].join('\n')
@@ -780,7 +883,7 @@ export class AiGateway {
         messages: [{ role: 'user', content: user }],
         system,
         reasoningEffort: 'off',
-        ref: { providerId: route.providerId, model: route.model },
+        route,
         maxTokens: Math.min(8192, Math.max(1024, Math.ceil(batch.reduce((sum, item) => sum + item.text.length, 0) / 1.5) + 768)),
         temperature: 0.2,
         signal,
@@ -838,7 +941,7 @@ export class AiGateway {
         messages: [{ role: 'user', content: source }],
         system: `Translate the ENTIRE user text into ${languageName(lang)}. Translate every sentence and clause without summarizing. Keep all original numeric spellings, decimal values, percentages, mathematical expressions and citation years; translate units without rescaling quantities. Preserve every ⟦DSHMATH_…⟧ formula placeholder exactly once, unchanged. Return only the complete translation. ${issue ? `A previous result failed validation: ${issue}` : ''}`,
         reasoningEffort: 'off',
-        ref: { providerId: route.providerId, model: route.model },
+        route,
         maxTokens: Math.min(8192, Math.max(1536, source.length * 2)),
         temperature: 0,
         signal, timeoutMs: 120000,
@@ -908,7 +1011,7 @@ export class AiGateway {
       const { text } = await this.chat({
         messages: [{ role: 'user', content: user }],
         system,
-        ref: { providerId: route.providerId, model: route.model },
+        route,
         maxTokens: 900,
         temperature: 0,
         signal,
@@ -984,7 +1087,7 @@ export class AiGateway {
       const { text } = await this.chat({
         messages: [{ role: 'user', content: JSON.stringify({ text: item.text }) }],
         system,
-        ref: { providerId: route.providerId, model: route.model },
+        route,
         maxTokens: 900,
         temperature: 0,
         signal,
@@ -1062,7 +1165,7 @@ export class AiGateway {
         messages: [{ role: 'user', content: JSON.stringify({ title: typeof title === 'string' ? title : '', pages }) }],
         system,
         reasoningEffort: 'off',
-        ref: { providerId: route.providerId, model: route.model },
+        route,
         maxTokens: 2400,
         temperature: 0,
         signal,
@@ -1095,7 +1198,7 @@ export class AiGateway {
     return { windows: results, model: route.label, cachedWindows, totalWindows: list.length }
   }
 
-  async reviewParagraphBoundaries({ title = '', boundaries, force = false, ref, signal }) {
+  async reviewParagraphBoundaries({ title = '', boundaries, force = false, cacheOnly = false, ref, signal }) {
     const items = (Array.isArray(boundaries) ? boundaries.slice(0, PARAGRAPH_BOUNDARY_BATCH_SIZE) : [])
       .filter(item => typeof item?.id === 'string' && item.id.length > 0 && item.id.length <= 64 &&
         Number.isSafeInteger(item.fromPage) && item.fromPage > 0 && Number.isSafeInteger(item.toPage) && item.toPage > item.fromPage &&
@@ -1113,20 +1216,28 @@ export class AiGateway {
     }))
     const missing = entries.filter(entry => !entry.cached)
     const decisions = new Map()
+    let failure
     let model = entries.find(entry => entry.cached?.model)?.cached.model ?? route.label
-    if (missing.length) {
+    if (missing.length && cacheOnly) {
+      failure = { code: 'review-cache-miss', error: 'No matching paragraph review was saved.' }
+    } else if (missing.length) {
       signal?.throwIfAborted()
-      const answer = await this.chat({
-        messages: [{ role: 'user', content: JSON.stringify({ title: documentTitle, boundaries: missing.map(entry => entry.item) }) }],
-        system: PARAGRAPH_BOUNDARY_PROMPT, reasoningEffort: 'off',
-        ref: { providerId: route.providerId, model: route.model }, maxTokens: 1200, temperature: 0, signal, timeoutMs: 60000,
-      })
+      let answer
+      try {
+        answer = await this.chat({
+          messages: [{ role: 'user', content: JSON.stringify({ title: documentTitle, boundaries: missing.map(entry => entry.item) }) }],
+          system: PARAGRAPH_BOUNDARY_PROMPT, reasoningEffort: 'off',
+          route, maxTokens: 1200, temperature: 0, signal, timeoutMs: 60000,
+        })
+      } catch (error) {
+        if (signal?.aborted || error?.code === 'aborted') throw error
+        failure = { code: error?.code ?? 'model-error', error: String(error?.message ?? error).slice(0, 240) }
+      }
       signal?.throwIfAborted()
-      const parsed = parseJsonObject(answer.text)
-      if (!Array.isArray(parsed?.decisions)) throw modelError('invalid-paragraph-review', 'The model did not return paragraph boundary decisions')
-      model = answer.model ?? route.label
+      const parsed = answer && parseJsonObject(answer.text)
+      model = answer?.model ?? model
       const requested = new Set(missing.map(entry => entry.item.id))
-      for (const value of parsed.decisions) {
+      for (const value of Array.isArray(parsed?.decisions) ? parsed.decisions : []) {
         if (requested.has(value?.id)) decisions.set(value.id, decisions.has(value.id) ? null : value.decision)
       }
       await Promise.all(missing.map(({ item, key }) => {
@@ -1140,7 +1251,7 @@ export class AiGateway {
         const decision = cached?.decision ?? decisions.get(item.id)
         return isParagraphBoundaryDecision(decision)
           ? { id: item.id, decision }
-          : { id: item.id, error: 'Missing or invalid paragraph boundary decision' }
+          : { id: item.id, ...(failure ?? { code: 'invalid-paragraph-review', error: 'Missing or invalid paragraph boundary decision' }) }
       }),
     }
   }
@@ -1149,10 +1260,10 @@ export class AiGateway {
    * Vision layout pass: one page image + its text candidates → corrected region bboxes and roles.
    * The model never rewrites text; only the four geometry/role fields are consumed by the client.
    */
-  async visionLayout({ docId, title, pages, force = false, ref, signal, onProgress = () => undefined }) {
+  async visionLayout({ docId, title, pages, force = false, cacheOnly = false, ref, signal, onProgress = () => undefined }) {
     const list = Array.isArray(pages) ? pages.slice(0, 32) : []
     if (list.length === 0) return { pages: [], model: '', cachedPages: 0, totalPages: 0 }
-    let route = this.resolveFor('vision', ref)
+    const route = await this.resolveVisionRoute(ref)
     const attachments = (() => {
       try {
         return this.ctx.get?.('attachments') ?? null
@@ -1160,23 +1271,6 @@ export class AiGateway {
         return null
       }
     })()
-    if (route.kind === 'dsh' && attachments === null) throw modelError('vision-unavailable', 'The image attachment service is unavailable')
-    const llm = this.llm()
-    if (route.kind === 'dsh' && llm === null) throw modelError('vision-unavailable', 'LLM service is unavailable')
-    // The active model must advertise image input; never silently send image blocks to a text model.
-    try {
-      const catalog = route.kind === 'dsh' ? await llm.listModels(route.provider) : []
-      const info = (Array.isArray(catalog) ? catalog : []).find((model) => model?.id === route.model)
-      if (info !== undefined && Array.isArray(info.inputModalities) && !info.inputModalities.includes('image')) {
-        const explicit = ref?.model || this.store.getSettings().ai.active.vision?.model
-        const automatic = !explicit && catalog.find(model => model.inputModalities?.includes('image'))
-        if (!automatic) throw modelError('vision-unsupported', `model ${route.model} does not accept image input`)
-        route = { ...route, model: automatic.id, reasoningEffort: undefined, label: `${route.providerName} · ${automatic.id}` }
-      }
-    } catch (error) {
-      if (error instanceof ReaderError) throw error
-      /* catalog listing is best effort */
-    }
     const results = []
     let cursor = 0
     let cachedPages = 0
@@ -1192,19 +1286,33 @@ export class AiGateway {
           const candidates = Array.isArray(page?.candidates) ? page.candidates : []
           const signature = sha256(`${raw}|${JSON.stringify(candidates)}`)
           const promptHash = sha256(VISION_LAYOUT_SYSTEM_PROMPT)
-          const cacheKey = `vision-layout-v${VISION_LAYOUT_VERSION}|${route.provider}:${route.model}|${promptHash}|${pageNumber}|${signature}`
+          const legacyKey = `vision-layout-v${VISION_LAYOUT_VERSION}|${route.provider}:${route.model}|${promptHash}|${pageNumber}|${signature}`
+          const pdfHash = page.renderVersion && page.width > 0 && page.height > 0 ? await this.store.pdfDigest?.(docId) : null
+          const cacheKey = pdfHash ? 'vision-pdf-v1|' + sha256(JSON.stringify([
+            pdfHash, pageNumber, page.renderVersion, page.width, page.height, candidates,
+            VISION_LAYOUT_VERSION, promptHash, route.kind, route.provider, route.model, route.baseURL,
+          ])) : legacyKey
           const evidence = { imageHash: sha256(raw), promptHash, provider: route.provider, model: route.model, version: VISION_LAYOUT_VERSION }
+          if (pdfHash) evidence.pdfHash = pdfHash
           let cached = force ? null : await this.store.getCachedReflow(cacheKey)
+          // An older cache has no PDF digest. Promote only an exact match of
+          // the original render and candidates, never a text-only match.
+          const tryLegacy = !force && !cached && cacheKey !== legacyKey && route.kind === 'dsh'
+          if (tryLegacy) cached = await this.store.getCachedReflow(legacyKey)
           if (cached !== null) {
             try { validateVisionPage(cached, { ...page, n: pageNumber }) } catch { cached = null }
           }
           if (cached !== null) {
             cachedPages++
-            const suggestion = { n: pageNumber, ...cached, evidence, cached: true }
+            if (tryLegacy) await this.store.setCachedReflow(cacheKey, { ...cached, evidence })
+            const suggestion = { n: pageNumber, ...cached, evidence: cached.evidence ?? evidence, cached: true }
             results.push(suggestion)
             onProgress({ done: results.length, total: list.length, suggestion })
             continue
           }
+          if (cacheOnly) throw modelError('vision-cache-miss', 'No matching layout cache. No image was sent.')
+          this.providerGuard.check(route)
+          if (route.kind === 'dsh' && !attachments) throw modelError('vision-unavailable', 'The image attachment service is unavailable')
           const userText = buildVisionLayoutInput({
             document: { title: typeof title === 'string' ? title : '', page: pageNumber, pageCount: Number(page?.pageCount) || 0 },
             page: { width: Number(page?.width) || 1, height: Number(page?.height) || 1 },
@@ -1223,25 +1331,26 @@ export class AiGateway {
           for (let attempt = 0; attempt < 2; attempt++) {
             let content = userText
             if (repair) {
-              const instructions = `\n\nRepair the layout for this attached page. Return the COMPLETE corrected layout. Validation failed: ${repair}`
-              if (byteLength(content + instructions) <= MESSAGE_BYTE_LIMIT) content += instructions
+              content += repair
               const previous = `\nPrevious JSON:\n${previousText}`
-              if (byteLength(content + previous) <= MESSAGE_BYTE_LIMIT) content += previous
+              if (previousText && byteLength(content + previous) <= MESSAGE_BYTE_LIMIT) content += previous
             }
             const started = Date.now()
-            let firstOutputMs = null, status = 'ok'
+            let firstOutputMs = null, status = 'ok', finish, visionIssue, decoded, outputBytes = 0, outputTokens
             try {
               const { text, model: resolvedModel, provider: resolvedProvider, usage } = await this.chat({
                 messages: [{ role: 'user', content }],
                 system: VISION_LAYOUT_SYSTEM_PROMPT,
                 images: [saved],
                 reasoningEffort: 'off',
-                ref: { providerId: route.providerId, model: route.model },
+                route,
                 maxTokens: Math.min(32000, Math.max(10000, candidates.length * 40)),
                 temperature: 0,
                 signal,
                 timeoutMs: 450000, idleTimeoutMs: 150000,
                 onActivity: () => { firstOutputMs ??= Date.now() - started },
+                onDelta: delta => { outputBytes += byteLength(delta) },
+                onFinish: reason => { finish = ['stop','length','max-tokens','error','aborted','content_filter'].includes(reason) ? reason : 'other' },
                 acceptMissingFinish: text => {
                   value = recoverUnterminatedVisionPage(text, wirePage, candidates)
                   return Boolean(value)
@@ -1249,36 +1358,57 @@ export class AiGateway {
               })
               actualModel = resolvedModel; actualProvider = resolvedProvider ?? route.provider; usages.push(usage)
               previousText = text
+              outputBytes = byteLength(text)
+              outputTokens = usage?.outputTokens ?? usage?.completion_tokens
               if (value) {
                 finishReasonMissing = true
                 status = 'validated-without-finish'
               } else {
-                const wire = mapVisionReferences(parseJsonObject(text), wirePage.candidates)
-                value = mapVisionReferences(validateVisionPage(wire, wirePage), candidates)
+                decoded = decodeVisionReply(stripFences(text), pageNumber)
+                const wire = mapVisionReferences(decoded.value, wirePage.candidates)
+                const checked = validateVisionPage(wire, wirePage)
+                if ((decoded.ranges || decoded.commas) && (checked.regions.length !== wire.regions.length ||
+                    checked.textBlocks.length !== wire.textBlocks.length || checked.paragraphs.length !== wire.paragraphs.length ||
+                    checked.captionFixes.length !== wire.captionFixes.length)) {
+                  throw modelError('vision-invalid', 'The repaired layout contains invalid regions or text groups.')
+                }
+                value = mapVisionReferences(checked, candidates)
               }
               break
             } catch (error) {
               status = error.code || 'vision-invalid'
-              if (attempt || error.code !== 'vision-ownership') throw error
-              repair = error.message
+              visionIssue = error.visionIssue
+              if (attempt || signal?.aborted) throw error
+              if (error.code === 'vision-ownership') repair = error.message
+              else if (error.retryFormat && finish === 'stop') {
+                // Format and ownership share ONE correction. Do not feed malformed JSON back.
+                repair = 'Return one strict JSON object with page, regions (an array, [] if none), textBlocks, captionFixes and warnings. Use separate integer IDs like [2,3,4], never ranges. No commentary.'
+                previousText = ''
+              } else throw error
+              // Never truncate the source or pay to resubmit an identical prompt.
+              repair = `\n\nRepair the layout for this attached page. Return the COMPLETE corrected layout. Validation failed: ${repair}`
+              if (byteLength(userText + repair) > MESSAGE_BYTE_LIMIT) throw error
             } finally {
               try {
                 await this.store.appendDiagnostic?.('ai-vision-attempt', {
                   docId, page: pageNumber, attempt: attempt + 1, provider: actualProvider, model: route.model,
                   candidates: candidates.length, inputBytes: byteLength(content), imageBytes: Buffer.byteLength(raw, 'base64'),
-                  firstOutputMs, elapsedMs: Date.now() - started, status,
+                  firstOutputMs, elapsedMs: Date.now() - started, status, finish, visionIssue, outputBytes,
+                  outputTokens: Number.isFinite(outputTokens) ? outputTokens : undefined,
+                  normalizedRanges: decoded?.ranges || undefined, trailingCommas: decoded?.commas || undefined,
                 })
               } catch { /* Diagnostics must not invalidate a validated page. */ }
             }
           }
           value.request = { provider: actualProvider, model: route.model, routeLabel: actualModel, images: usages.length, attempts: usages.length, at: Date.now(), usages }
           if (finishReasonMissing) value.request.finishReasonMissing = true
-          await this.store.setCachedReflow(cacheKey, value)
+          await this.store.setCachedReflow(cacheKey, { ...value, evidence })
           const suggestion = { n: pageNumber, ...value, evidence, cached: false }
           results.push(suggestion)
           onProgress({ done: results.length, total: list.length, suggestion })
         } catch (error) {
-          const suggestion = { n: Number(page?.n) || index + 1, error: String(error?.message ?? error).slice(0, 240), cached: false }
+          const suggestion = { n: Number(page?.n) || index + 1, error: String(error?.message ?? error).slice(0, 240), code: error?.code ?? 'vision-invalid', cached: false }
+          if (error?.visionIssue) suggestion.visionIssue = error.visionIssue
           results.push(suggestion)
           onProgress({ done: results.length, total: list.length, suggestion })
         }
@@ -1346,7 +1476,7 @@ export class AiGateway {
       const { text } = await this.chat({
         messages: [{ role: 'user', content: user }],
         system,
-        ref: { providerId: route.providerId, model: route.model },
+        route,
         maxTokens: 1400,
         temperature: 0,
         signal,

@@ -75,6 +75,7 @@ function activate(ctx) {
     for (const session of workspace.readers.values()) session.translate?.dispose()
     for (const controller of workspace.visionRuns.values()) controller.abort()
     workspace.readers.clear()
+    workspace.tabContent.retain([])
   }, 'dsh-reader: workspace cleanup')
 
   ctx.effect(() => diag.install(), 'dsh-reader: error capture')

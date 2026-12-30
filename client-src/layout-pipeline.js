@@ -8,6 +8,9 @@ import { constrainMediaCaptions } from './layout-captions.js'
 import { brokenTableLinks, recoverContinuedTables } from './continued-tables.js'
 import { CONTENT_REVISION } from './content-revision.js'
 import { hasScanBodyInk } from './scan-page.js'
+import { isModelPaused, modelFailureCode } from '../shared/model-failures.js'
+import { affectedPages, isCaptionIssue, layoutPagePlan } from './layout-retry.js'
+import { visionIssueCode } from './layout-issues.js'
 
 const VISION_PAGE_CONCURRENCY = 4
 
@@ -15,12 +18,17 @@ export const hasCurrentVisualLayout=content=>content?.visionLayoutStatus==='comp
 export const hasFailedVisualLayout = content => content?.visionLayoutStatus === 'partial' && !!content.visionLayoutErrors?.length
 export const hasOnlyParagraphReviewFailures = content => hasFailedVisualLayout(content) && content.visionLayoutErrors.every(error => error.stage === 'paragraphs')
 
+// An incremental snapshot may have recorded one unresolved caption long before
+// processing the last page. A bypass labelled "failed pages" must not start it.
+export const layoutRetryPlan = content => layoutPagePlan(content, VISION_LAYOUT_VERSION)
+export const canRefreshFailedPages = content => hasFailedVisualLayout(content) && layoutRetryPlan(content).canRefresh
+
 export function keepFailedPagesOriginal(content,errors){
   const failed=new Map(errors.filter(error=>error.page).map(error=>[Number(error.page),error]))
   return {...content,pages:content.pages.map(page=>{
     const error=failed.get(Number(page.n))
     const previousReadable = page.blocks?.length || page.flowBaseBlocks?.length
-    if(!error||!error.brokenTableLink&&previousReadable&&page.vision?.version===VISION_LAYOUT_VERSION&&(!error.original||page.vision.mediaContract))return page
+    if(!error||!error.brokenTableLink&&previousReadable&&page.vision?.version===VISION_LAYOUT_VERSION&&(!error.original||page.vision.mediaContract||page.vision.mediaFallback))return page
     const sourceBlocks=page.sourceBlocks??page.visionSourceBlocks??page.blocks??[]
     return {...page,sourceBlocks,flowBaseBlocks:undefined,vision:undefined,layoutFailed:true,layoutError:error.message,blocks:[{
       id:`p${page.n}unparsed`,kind:'pageFigure',page:page.n,layoutFailed:true,text:sourceBlocks.map(block=>block.text??'').join(' '),
@@ -31,7 +39,7 @@ export function keepFailedPagesOriginal(content,errors){
 
 function finishParagraphs(content, errors, boundaryJoins) {
   const base = keepFailedPagesOriginal(restoreParagraphFlow(content), errors)
-  return applyLayoutPlan(base, null, { inferContinuations: true, paragraphsOnly: true, failedPages: errors.map(error => error.page), boundaryJoins }).content
+  return applyLayoutPlan(base, null, { inferContinuations: true, paragraphsOnly: true, failedPages: affectedPages(errors), boundaryJoins }).content
 }
 
 // One owner and one serial writer for the document. Model calls may overlap;
@@ -44,15 +52,29 @@ export function runVisualLayout(options) {
   return layoutDocument(options, controller).finally(() => options.signal?.removeEventListener('abort', cancel))
 }
 
-async function layoutDocument({ api, doc, content, force = false, retryFailed = false, onProgress = () => {}, renderPages = renderVisionPages, renderInkPages = renderLayoutInkPages, onContent = () => {}, onPageTiming = () => {} }, controller) {
+async function layoutDocument({ api, doc, content, force = false, retryFailed = false, refreshFailed = false, retryPage, onProgress = () => {}, renderPages = renderVisionPages, renderInkPages = renderLayoutInkPages, onContent = () => {}, onPageTiming = () => {} }, controller) {
   const signal = controller.signal
   let current = content
   const allPages = restoreParagraphFlow(content).pages ?? []
   const sources = new Map(allPages.map(page => [Number(page.n), page]))
-  const failedNumbers = new Set((content.visionLayoutErrors ?? []).filter(error => error.page != null).map(error => Number(error.page)))
-  const pending = allPages.filter(page => force || page.layoutFailed || failedNumbers.has(Number(page.n)) || page.vision?.version !== VISION_LAYOUT_VERSION).map(page => Number(page.n))
-  const errors = []
-  let writer = Promise.resolve(), done = allPages.length - pending.length, cachedPages = 0
+  const previousErrors = content.visionLayoutErrors ?? []
+  const recheckOnly = new Map(previousErrors.filter(e => e.page != null && (e.cacheOnly || e.stage === 'validation' || e.original)).map(e => [Number(e.page),e]))
+  const failedNumbers = new Set(affectedPages(previousErrors))
+  if (retryPage !== undefined && !retryFailed) throw new Error('Individual retry requires an existing failure.')
+  const { pending, retained, failures, review } = layoutPagePlan(content, VISION_LAYOUT_VERSION, { force, refreshFailed: retryFailed && refreshFailed, retryPage })
+  if (!force && !pending.length && (refreshFailed || (retained.length && !failures.length))) {
+    return { content, complete: false, errors: previousErrors, cachedPages: 0, regions: 0, model: content.visionLayoutModel }
+  }
+  // A new request can fail before producing a replacement. The persisted
+  // page is still awaiting caption review, even after such an attempt.
+  const priorReview = new Map(review.map(issue => [Number(issue.page), issue]))
+  const keepReview = issue => {
+    const previous = priorReview.get(issue.page)
+    return previous && !issue.brokenTableLink && !isCaptionIssue(issue)
+      ? { ...previous, refreshError: issue } : issue
+  }
+  const errors = retained.filter(error => error.page == null)
+  let writer = Promise.resolve(), done = 0, cachedPages = 0
   let model = content.visionLayoutModel ?? '', regions = 0
   let runId, writeFailure
   const check = () => { if (signal.aborted) throw writeFailure ?? new Error('Layout cancelled') }
@@ -92,6 +114,17 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
   const local = retryFailed && priorEngine ? priorEngine === 'mineru' : parser?.engine==='mineru'||parser?.engine==='auto'&&parser?.available
   check()
   if (!local) {
+    // Only an explicit retry may release a paused provider before cooldown.
+    if (retryFailed) {
+      const attempted = refreshFailed ? review.map(issue => issue.refreshError).filter(Boolean) : failures
+      const tasks = new Set(attempted.filter(error => isModelPaused(error)).map(error => error.stage === 'paragraphs' ? 'chat' : 'vision'))
+      for (const task of tasks) {
+        try { await api.rpc('ai.resumeProvider', { task }) } catch (error) {
+          if (error.code !== 'unknown-method') throw error
+        }
+        check()
+      }
+    }
     try {
       const result = await api.rpc('content.beginLayout', { id: doc.id, expectedRevision: content[CONTENT_REVISION] })
       if (!result?.runId) throw new Error('Missing layout storage session')
@@ -107,19 +140,19 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
   }
   if(local){
     // A whole-document MinerU failure can leave every page of a previous layout readable.
-    const previousErrors = content.visionLayoutErrors ?? []
-    const retryWhole = retryFailed && previousErrors.some(error => error.page == null)
+    const retryWhole = retryFailed && !refreshFailed && failures.some(error => error.page == null) && !retained.length
     // Caption checks run after a successful parse. Replay that evidence on
     // retry instead of repeating OCR for the same PDF and tier.
-    const retryParser = retryFailed && !(previousErrors.length && previousErrors.every(error => error.original && error.page != null))
-    onProgress({stage:'local-parser',done:0,total:allPages.length,engine:'mineru'})
+    const retryParser = retryFailed && (refreshFailed || !previousErrors.every(error => error.original && error.page != null))
+    const total = retryWhole ? allPages.length : pending.length
+    onProgress({stage:'local-parser',done:0,total,engine:'mineru'})
     try{
-      const pageNumbers = retryFailed && !retryWhole && pending.length && pending.length < allPages.length ? pending : undefined
+      const pageNumbers = (retryFailed || retained.length) && !retryWhole && pending.length && pending.length < allPages.length ? pending : undefined
       let recoveryProfile
       const parsed = await api.stream('parser.parse', {id:doc.id, force:force || retryParser, pageNumbers}, {
         onProgress: progress => {
           if (progress.stage === 'recovering') recoveryProfile = progress.profile
-          onProgress({...progress, stage:'local-parser', done:0, total:allPages.length, engine:'mineru', recoveryProfile})
+          onProgress({...progress, stage:'local-parser', done:0, total, engine:'mineru', recoveryProfile})
         },
       }, signal)
       check()
@@ -155,20 +188,24 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
       for (const page of layout.pages) if (!checked.has(page.n)) checkMedia(page)
       for (const page of recoverContinuedTables(allPages, checked, failedNumbers)) checked.set(page.n, { checked: page })
       layout.pages = layout.pages.map(page => checked.get(page.n).checked)
-      const failed=layout.pages.filter(page=>page.error).map(page=>({page:page.n,message:page.error,original:page.original}))
+      const failed = [...retained, ...layout.pages.filter(page=>page.error).map(page=>{
+        const issue = {page:page.n,message:page.error,original:page.original,stage:page.original?'validation':'mineru'}
+        if (isCaptionIssue(issue)) issue.code = 'media-caption'
+        return keepReview(issue)
+      })]
       const applied=applyVisionLayout(base,layout)
       failed.push(...brokenTableLinks(applied.content.pages, failed))
       const failedPages = new Set(failed.map(page => page.page))
       const completed = applied.content.pages.filter(page => page.vision?.version === VISION_LAYOUT_VERSION && !failedPages.has(page.n))
-      const complete = completed.length === allPages.length
+      const complete = !failed.length && completed.length === allPages.length
       await publish(()=>({...finishParagraphs(applied.content,failed),aiRefined:true,visionLayoutStatus:complete?'complete':'partial',visionLayoutVersion:complete?VISION_LAYOUT_VERSION:undefined,visionLayoutAt:Date.now(),visionLayoutModel:layout.model,visionLayoutErrors:failed,visionLayoutPages:completed.length,visionLayoutRegions:completed.reduce((sum,page)=>sum+(page.vision?.regions??0),0),parser:{engine:'mineru',version:MINERU_LAYOUT_VERSION,parserVersion:layout.parserVersion,tier:parsed.tier,elapsedMs:parsed.elapsedMs,cached:parsed.cached,local:true,recovery:parsed.recovery}}))
-      onProgress({stage:'local-parser',done:allPages.length,total:allPages.length,engine:'mineru'})
+      onProgress({stage:'local-parser',done:total,total,engine:'mineru'})
       return {content:current,complete,errors:failed,cachedPages:parsed.cached?layout.pages.length:0,regions:applied.regions,model:layout.model}
     }catch(error){
       check()
       const failed=allPages.filter(page=>retryFailed&&!retryWhole?pending.includes(page.n):!page.vision).map(page=>({page:page.n,message:String(error.message??error)}))
       if(!failed.length)failed.push({page:null,message:String(error.message??error)})
-      await publish(latest=>({...keepFailedPagesOriginal(latest,failed),visionLayoutStatus:'partial',visionLayoutErrors:failed,visionLayoutModel:'MinerU · local'}))
+      await publish(latest=>({...keepFailedPagesOriginal(latest,failed),visionLayoutStatus:'partial',visionLayoutErrors:[...retained,...failed.map(keepReview)],visionLayoutModel:'MinerU · local'}))
       throw error
     }
   }
@@ -176,13 +213,28 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
   // own immutable page object until the final paragraph pass.
   current = { ...current, pages: allPages }
   const indexes = { pageSummaries: new WeakMap(), bookmarkTargets: new WeakMap() }
-  const active = new Set(), unavailable = new Set(pending), pageFailures = new Map()
+  // Skipped pages stay in the saved diagnostics and block cross-page joins,
+  // but never enter the PDF render queue or an image RPC.
+  const active = new Set(), unavailable = new Set([...pending, ...affectedPages(retained)])
+  const pageFailures = new Map(retained.filter(e => e.page != null).map(e => [Number(e.page), e]))
   const tableChecks = new Map()
+  let paused, reviewPaused
   const pageIndexes = new Map(allPages.map((page, index) => [Number(page.n), index]))
-  const reportVision = page => onProgress({ stage: 'vision', done, total: allPages.length, cachedPages, errors: pageFailures.size, page })
+  const reportVision = page => onProgress({ stage: 'vision', done, total: pending.length, cachedPages, errors: pageFailures.size, page })
   const failPage = (page, error, stage, original) => {
     unavailable.add(page)
-    pageFailures.set(page, { page, message: String(error?.message ?? error).slice(0, 240), stage, original })
+    const code = stage === 'vision' ? modelFailureCode(error) : undefined
+    const failure = { page, message: String(error?.message ?? error).slice(0, 240), stage, original, code }
+    if (code === 'vision-invalid' && error?.visionIssue !== undefined) {
+      // Persist only the known diagnostic category, never a model response or parser excerpt.
+      failure.message = 'The visual model did not return a valid layout object.'
+      const issue = visionIssueCode(error.visionIssue)
+      if (issue) failure.visionIssue = issue
+    }
+    if (isCaptionIssue(failure)) failure.code = 'media-caption'
+    if (recheckOnly.has(page) || stage === 'validation' || stage === 'save') failure.cacheOnly = true
+    pageFailures.set(page, failure)
+    if (stage === 'vision' && isModelPaused(failure)) paused ??= failure
   }
   const queue = [], queued = new Set(), boundaryJoins = new Map()
   let reviewTask, reviewDone = 0, reviewModel, visionDone = false
@@ -192,20 +244,26 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
       const batch = queue.splice(0, PARAGRAPH_BOUNDARY_BATCH_SIZE)
       let decisions, failure
       try {
-        const result = await api.stream('ai.paragraphBoundaries', { title: doc.title, boundaries: batch.map(item => item.evidence), force }, {}, signal)
+        // A paused review must still restore confirmed joins from later batches.
+        const result = await api.stream('ai.paragraphBoundaries', { title: doc.title, boundaries: batch.map(item => item.evidence),
+          force: force && !reviewPaused, cacheOnly: !!reviewPaused }, {}, signal)
         decisions = new Map((result?.decisions ?? []).map(value => [value.id, value]))
         reviewModel = result?.model || reviewModel
       } catch (error) {
-        failure = String(error?.message ?? error).slice(0, 240)
+        failure = error
       }
       if (signal?.aborted) return
       for (const { evidence, leftId, rightId } of batch) {
-        const decision = decisions?.get(evidence.id)
+        const saved = decisions?.get(evidence.id)
+        const decision = saved?.code === 'review-cache-miss' && reviewPaused ? { code: reviewPaused.code, error: reviewPaused.message } : saved
         if (decision?.decision === 'merge') boundaryJoins.set(rightId, leftId)
-        if (!isParagraphBoundaryDecision(decision?.decision)) errors.push({
-          page: null, stage: 'paragraphs', fromPage: evidence.fromPage, toPage: evidence.toPage,
-          message: decision?.error ?? failure ?? 'No paragraph boundary decision returned',
-        })
+        if (!isParagraphBoundaryDecision(decision?.decision)) {
+          const detail = { page: null, stage: 'paragraphs', fromPage: evidence.fromPage, toPage: evidence.toPage,
+            code: modelFailureCode(decision ?? failure),
+            message: String(decision?.error ?? failure?.message ?? failure ?? 'No paragraph boundary decision returned').slice(0, 240) }
+          errors.push(detail)
+          if (isModelPaused(detail)) reviewPaused ??= detail
+        }
       }
       reviewDone += batch.length
       if (visionDone) reportReview()
@@ -228,11 +286,60 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
     startReview()
   }
 
+  // Save a partial crop and its warning together. A closed tab must not turn
+  // an unverified crop into a completed page on the next open.
+  const saveAnswer = async (checked, pageModel) => {
+    const n = checked.n
+    let appliedRegions
+    await publish(latest => {
+      const applied = applyVisionLayout(latest, { pages: [checked], model: pageModel }, indexes)
+      appliedRegions = applied.regions
+      const outstanding = (latest.visionLayoutErrors ?? []).flatMap(error => {
+        if (Number(error.page) === n) return []
+        if (!error.deferredPages?.includes(n)) return [error]
+        const deferredPages = error.deferredPages.filter(page => page !== n)
+        return deferredPages.length ? [{ ...error, deferredPages }] : []
+      })
+      if (checked.error) outstanding.push(pageFailures.get(n))
+      return { ...applied.content, aiRefined: true, parser: undefined, visionLayoutStatus: 'partial',
+        visionLayoutModel: model, visionLayoutErrors: outstanding }
+    }, pageIndexes.get(n))
+    if (!checked.error) {
+      regions += appliedRegions
+      unavailable.delete(n)
+      pageFailures.delete(n)
+      queueReviews(paragraphBoundaries(current.pages, unavailable, pageIndexes.get(n)))
+    }
+  }
+
+  // Recheck known local failures before a rejected remote request could halt
+  // the queue. Final reading order still follows the original page numbers.
+  if (retryFailed && !refreshFailed && !force && recheckOnly.size) {
+    pending.sort((a,b) => Number(recheckOnly.has(b)) - Number(recheckOnly.has(a)))
+  }
   reportVision()
-  queueReviews(paragraphBoundaries(allPages, unavailable))
+  // Untouched boundaries from a finished pass already have a decision in
+  // the saved reading order. Do not send them again if the text cache was
+  // evicted or the user switched providers. A checkpoint may not have had
+  // its final paragraph pass yet, so it must still complete the review.
+  if (retryFailed && !force && pending.length && (retryPage !== undefined || content.visionLayoutPages === allPages.length - unavailable.size)) {
+    const unresolved = new Set(failures.filter(e => e.stage === 'paragraphs').map(e => `p${e.fromPage}-p${e.toPage}`))
+    const priorJoins = new Map()
+    for (const page of content.pages) for (const block of page.blocks ?? []) {
+      if (block.continuedPages?.length > 1) for (const id of block.sourceIds ?? []) priorJoins.set(id, block)
+    }
+    const toReview = paragraphBoundaries(allPages, unavailable, undefined, priorJoins).filter(({ evidence, leftId, rightId }) => {
+      if (!refreshFailed && unresolved.has(evidence.id)) return true
+      if (priorJoins.has(leftId) && priorJoins.get(leftId) === priorJoins.get(rightId)) boundaryJoins.set(rightId, leftId)
+      queued.add(evidence.id)
+      return false
+    })
+    reviewDone = queued.size
+    queueReviews(toReview)
+  } else queueReviews(paragraphBoundaries(allPages, unavailable))
   let renderError
   try {
-    await renderPages({ api, docId: doc.id, content, pageNumbers: pending, signal, captureInk: true, onPageError: (n, error) => {
+    await renderPages({ api, docId: doc.id, content, pageNumbers: pending, signal, shouldStop: () => !!paused, captureInk: true, onPageError: (n, error) => {
       failPage(n, error, 'render')
       done++
       reportVision(n)
@@ -240,18 +347,28 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
       const readyAt=performance.now()
       while (active.size >= VISION_PAGE_CONCURRENCY) await Promise.race(active)
       check()
+      if (paused) return
       const n = Number(page.n)
       const task = (async () => {
         const requestedAt=performance.now()
         let receivedAt
         let stage='vision'
         try {
-          const result = await api.stream('ai.visionLayout', { docId: doc.id, title: doc.title, pages: [page], force: force || retryFailed }, {}, signal)
+          const bypass = force || (retryFailed && refreshFailed && failedNumbers.has(n))
+          const cacheOnly = !bypass && recheckOnly.has(n)
+          const result = await api.stream('ai.visionLayout', { docId: doc.id, title: doc.title, pages: [page], force: bypass, cacheOnly }, {}, signal)
           receivedAt=performance.now()
           const answer = result?.pages?.find(value => Number(value.n) === n)
-          if (!answer || answer.error || !Array.isArray(answer.regions)) throw new Error(answer?.error ?? 'No visual result returned')
-          if (recoveredSources) answer.sourceBlocks = recoveredSources
           model = result.model ?? model
+          if (answer?.code === 'vision-cache-miss') {
+            failPage(n, answer.error, 'validation', true)
+            pageFailures.get(n).code = answer.code
+            return
+          }
+          if (!answer || answer.error || !Array.isArray(answer.regions)) {
+            throw Object.assign(new Error(answer?.error ?? 'No visual result returned'), { code: answer?.code, visionIssue: answer?.visionIssue })
+          }
+          if (recoveredSources) answer.sourceBlocks = recoveredSources
           cachedPages += answer.cached ? 1 : 0
           stage='validation'
           const checked = constrainMediaCaptions(sources.get(n), answer, ink)
@@ -260,23 +377,18 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
               tableChecks.set(n, { checked, source: sources.get(n), model: result.model })
             }
             failPage(n, checked.error, stage, checked.original)
+            if (checked.mediaFallback && checked.unpairedMedia !== 'table') {
+              stage = 'save'
+              await saveAnswer(checked, result.model)
+            }
             return
           }
           if (page.candidates?.length === 0 && !checked.regions.length && hasScanBodyInk(ink) !== false) {
             failPage(n, 'No text or visual regions could be verified on this page. Showing the original PDF page.', stage, true)
             return
           }
-          let appliedRegions
           stage='save'
-          await publish(latest => {
-            const applied = applyVisionLayout(latest, { ...result, pages: [checked] }, indexes)
-            appliedRegions = applied.regions
-            return { ...applied.content, aiRefined: true, parser: undefined, visionLayoutStatus: 'partial', visionLayoutModel: model,
-              visionLayoutErrors: (latest.visionLayoutErrors ?? []).filter(error => Number(error.page) !== n) }
-          }, pageIndexes.get(n))
-          regions += appliedRegions
-          unavailable.delete(n)
-          queueReviews(paragraphBoundaries(current.pages, unavailable, pageIndexes.get(n)))
+          await saveAnswer(checked, result.model)
         } catch (error) {
           if (!signal?.aborted) failPage(n, error, stage)
         } finally {
@@ -298,39 +410,38 @@ async function layoutDocument({ api, doc, content, force = false, retryFailed = 
   check()
   // At this point even out-of-order model replies have a stable adjacent page.
   // Recover the deferred crops with existing evidence and the ordinary page checks.
-  for (const checked of recoverContinuedTables(current.pages, tableChecks, unavailable)) {
-    const n = checked.n
-    let appliedRegions
+  const linked = new Map(recoverContinuedTables(current.pages, tableChecks, unavailable).map(answer => [answer.n, answer]))
+  for (const [n, item] of tableChecks) {
+    const checked = linked.get(n) ?? item.checked
+    if (checked.error && !checked.mediaFallback) continue
     try {
-      await publish(latest => {
-        const applied = applyVisionLayout(latest, { pages: [checked], model: tableChecks.get(n).model }, indexes)
-        appliedRegions = applied.regions
-        return { ...applied.content, aiRefined: true, parser: undefined, visionLayoutStatus: 'partial', visionLayoutModel: model,
-          visionLayoutErrors: (latest.visionLayoutErrors ?? []).filter(error => Number(error.page) !== n) }
-      }, pageIndexes.get(n))
+      await saveAnswer(checked, item.model)
     } catch (error) {
       check()
       failPage(n, error, 'save')
-      continue
     }
-    unavailable.delete(n)
-    pageFailures.delete(n)
-    regions += appliedRegions
-    queueReviews(paragraphBoundaries(current.pages, unavailable, pageIndexes.get(n)))
   }
   visionDone = true
   if (reviewTask && !signal?.aborted) reportReview()
   while (reviewTask) await reviewTask
   check()
-  for (const n of unavailable) {
-    if (!pageFailures.has(n)) failPage(n, renderError ?? 'No rendered page returned', 'render')
+  // Unsent pages keep their previous content. Record one resumable backlog
+  // instead of generating a fictional model failure for every remaining page.
+  const deferredPages = []
+  for (const n of pending) {
+    if (!unavailable.has(n)) continue
+    if (pageFailures.has(n)) continue
+    if (recheckOnly.has(n)) pageFailures.set(n, recheckOnly.get(n))
+    else if (paused) deferredPages.push(n)
+    else failPage(n, renderError ?? 'No rendered page returned', 'render')
   }
-  for (const error of brokenTableLinks(current.pages, [...pageFailures.values()])) {
+  if (deferredPages.length) errors.push({ ...paused, page: null, deferredPages })
+  for (const error of brokenTableLinks(current.pages, [...unavailable].map(page => ({page})))) {
     unavailable.add(error.page)
     pageFailures.set(error.page, error)
   }
   const complete = errors.length === 0 && unavailable.size === 0
-  errors.unshift(...[...pageFailures.values()].sort((a, b) => a.page - b.page))
+  errors.unshift(...[...pageFailures.values()].map(keepReview).sort((a, b) => a.page - b.page))
   await publish(latest => ({
     ...finishParagraphs(latest,errors,boundaryJoins), visionLayoutStatus: complete ? 'complete' : 'partial',
     layoutPlanAt: complete ? Date.now() : undefined,

@@ -93,16 +93,46 @@ function continuesIndentedFlow(left, right, nearby) {
     nearby.some(block => block !== left && block !== right && hasIndent(block))
 }
 
+// A typeset paragraph that ends well before the right margin could have
+// accommodated more prose. Require consistent full lines on BOTH pages.
+// A single box, an abbreviation or a short caption is insufficient evidence.
+function clearParagraphBreak(left, right) {
+  const end = left.text.trimEnd(), start = right.text.trimStart()
+  if (!TERMINAL.test(end) || !/^[“‘"'(（]?[\p{Lu}\p{Script=Han}]/u.test(start)) return false
+  if (/\b[a-z]\.$/iu.test(end) || /(?:\b(?:figs?|eqs?|sec|ch|dr|mr|mrs|prof|vs|cf|al|no|st|vol|pp)|\.\w|\.)\.["'”’）)\]]*$/iu.test(end)) return false
+  const tail = edgeLine(left, true), head = edgeLine(right)
+  if (!tail || !head) return false
+  const { x, w } = tail.next
+  if (!(w >= .24) || Math.abs(tail.left - x) > .01 || Math.abs(head.left - head.next.x) > .01) return false
+  const last = left.sourceRects.at(-1), first = right.sourceRects[0]
+  if (!(last.y > tail.next.y && first.h > 0 && Math.abs(last.h - first.h) <= .2 * first.h)) return false
+  const headWidth = head.right - head.left
+  return Math.abs(headWidth - w) <= .10 * w && tail.right - tail.left <= .8 * Math.min(w, headWidth)
+}
+
+// A colon immediately above a block can introduce the block itself. Joining
+// the next paragraph before that block would put the explanation before the
+// example. Ignore unrelated floats in a different column or at a distance.
+function introducesMedia(before, media) {
+  if (!/[:：]\s*$/u.test(before.text) || !['figure','table','code','listing','algorithm'].includes(visualKind(media))) return false
+  const line = before.sourceRects?.at(-1) ?? mediaRect(before), box = mediaRect(media)
+  if (!line || !box) return false
+  const gap = box.y - line.y - line.h
+  const overlap = Math.min(line.x + line.w, box.x + box.w) - Math.max(line.x, box.x)
+  return gap >= -.005 && gap <= .04 && overlap > .5 * Math.min(line.w, box.w)
+}
+
 function joinParagraphs(members) {
   let text = ''
-  const formulas = [], gaps = []
+  const formulas = [], gaps = [], sourceRanges = []
   let origin, legacyPending = false
-  for (const { block } of members) {
+  for (const { block, pageNumber } of members) {
     const original = String(block.text ?? ''), part = original.trim()
     const record = readInlineRecord(block.parserInlineMath,original)
     if (text && /[\p{L}][\u00ad\u2010-]$/u.test(text) && /^\p{Ll}/u.test(part) &&
         !/[\p{L}][-\u2010][\p{L}]+[-\u2010]$/u.test(text) && formulas.at(-1)?.end !== text.length) {
       text = text.slice(0, -1)
+      if (sourceRanges.length) sourceRanges.at(-1).end = text.length
     } else if (text && !(CJK_END.test(text) && CJK_START.test(part))) {
       text += ' '
     }
@@ -122,9 +152,15 @@ function joinParagraphs(members) {
       }
       origin ??= record.origin
     }
+    const offset = text.length - (original.length - original.trimStart().length)
+    const ranges = block.sourceRanges ?? [{ id:block.id, page:pageNumber ?? block.page, start:0, end:original.length }]
+    for (const range of ranges) {
+      const start = Math.max(text.length, offset + range.start), end = Math.min(text.length + part.length, offset + range.end)
+      if (end > start) sourceRanges.push({ ...range, start, end })
+    }
     text += part
   }
-  if (!formulas.length && !gaps.length && !legacyPending) return { text, parserInlineMath: undefined }
+  if (!formulas.length && !gaps.length && !legacyPending) return { text, sourceRanges, parserInlineMath: undefined }
   const segments = []
   let offset = 0
   for (const { start, end, segment } of formulas) {
@@ -136,10 +172,16 @@ function joinParagraphs(members) {
   if (offset < text.length) segments.push({ type: 'text', text: text.slice(offset) })
   try {
     const record = validateInlineMath({ segments }, text, { sourceAlignedParser: true })
-    return { text, parserInlineMath: { ...record, origin, gaps, legacyPending, enabled: true, request: null } }
+    return { text, sourceRanges, parserInlineMath: { ...record, origin, gaps, legacyPending, enabled: true, request: null } }
   } catch {
-    return { text, parserInlineMath: undefined }
+    return { text, sourceRanges, parserInlineMath: undefined }
   }
+}
+
+export function combinedParagraph(members) {
+  const continuedPages = [...new Set(members.flatMap(({ block, pageNumber }) => block.continuedPages ?? [pageNumber ?? block.page]))]
+  const sourceIds = [...new Set(members.flatMap(({ block }) => [block.id, ...(block.sourceIds ?? [])]))]
+  return { ...joinParagraphs(members), continuedPages, sourceIds }
 }
 
 // Undo only the paragraph presentation layer. Per-page retry always starts
@@ -156,7 +198,7 @@ export function restoreParagraphFlow(content) {
 
 function scanParagraphFlow(pages, inferContinuations, unavailable) {
   const entries = new Map(), edges = new Map(), pageNumbers = []
-  let previous = null, interrupted = false, mathGap = false, previousPage = null
+  let previous = null, interrupted = false, mathGap = false, previousPage = null, introduced = false
   for (const [pageIndex, page] of pages.entries()) {
     if (previousPage !== null && Number(page.n) !== previousPage + 1) previous = null
     previousPage = Number(page.n)
@@ -172,6 +214,7 @@ function scanParagraphFlow(pages, inferContinuations, unavailable) {
         continue
       }
       if (FLOATS.has(visualKind(block))) {
+        if (previous?.pageIndex === pageIndex && introducesMedia(previous.block, block)) introduced = true
         interrupted = true
         continue
       }
@@ -192,13 +235,15 @@ function scanParagraphFlow(pages, inferContinuations, unavailable) {
         const parserEdge = hint?.to === block.id && from === previous.block.id
         // Unclaimed mathematical glyphs are kept on the page; neither endpoint
         // may reach across them without the parser's matching source anchors.
-        if (parserEdge || (!mathGap && !hint)) edges.set(block.id, {
+        const afterExample = introduced && /^[\p{Lu}\p{Script=Han}]/u.test(block.text.trimStart())
+        if (parserEdge || (!mathGap && !hint && !afterExample)) edges.set(block.id, {
           left: previous, right: entry, parserEdge,
           columnWrap: previous.pageIndex === pageIndex && wrapsToNextColumn(previous.block, block),
           interrupted: interrupted || previous.pageIndex !== pageIndex || hasFloatingGap(previous.block, block, floats),
         })
       }
       previous = entry
+      introduced = false
       interrupted = false
       mathGap = false
     }
@@ -223,7 +268,7 @@ function localContinuation({ left, right, interrupted, columnWrap, parserEdge },
 
 // A page arriving out of order can only unlock the boundary on either side,
 // including a run of ready pages containing only floats or page numbers.
-export function paragraphBoundaries(pages, unavailable, pageIndex) {
+export function paragraphBoundaries(pages, unavailable, pageIndex, previousJoins) {
   if (pageIndex !== undefined) {
     const floating = index => {
       const page = pages[index]
@@ -239,6 +284,9 @@ export function paragraphBoundaries(pages, unavailable, pageIndex) {
   return [...edges.values()].flatMap(edge => {
     const { left, right } = edge
     if (left.pageIndex === right.pageIndex || localContinuation(edge, pages) !== null) return []
+    const preserved = previousJoins?.get(left.block.id)
+    if (!edge.parserEdge && !(preserved && preserved === previousJoins.get(right.block.id)) &&
+        clearParagraphBreak(left.block, right.block)) return []
     const fromPage = Number(pages[left.pageIndex].n), toPage = Number(pages[right.pageIndex].n)
     return [{
       leftId: left.block.id, rightId: right.block.id,
@@ -307,9 +355,7 @@ export function applyLayoutPlan(content, plan, { inferContinuations = false, par
   for (const members of groups.values()) {
     if (members.length < 2) continue
     const anchor = members[0].block
-    const pageNumbers = [...new Set(members.flatMap(({ block, pageIndex }) => block.continuedPages ?? [Number(pages[pageIndex].n)]))]
-    const sourceIds = [...new Set(members.flatMap(({ block }) => [block.id, ...(block.sourceIds ?? [])]))]
-    Object.assign(anchor, joinParagraphs(members), { continuedPages: pageNumbers, sourceIds })
+    Object.assign(anchor, combinedParagraph(members.map(({block,pageIndex}) => ({block,pageNumber:Number(pages[pageIndex].n)}))))
     for (const { pageIndex } of members) changed.add(pageIndex)
     for (const { block } of members.slice(1)) removed.add(block.id)
     merged++

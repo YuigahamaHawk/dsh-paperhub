@@ -203,7 +203,8 @@ export function AnnotationsPanel({ tab }) {
               size="sm"
               onClick={(event) => {
                 event.stopPropagation()
-                if(reader.requestAnnotationNote)reader.requestAnnotationNote(annotation.id);else startEdit(annotation)
+                if (annotation.target?.kind === 'chat' || !reader.requestAnnotationNote) startEdit(annotation)
+                else reader.requestAnnotationNote(annotation.id)
               }}
             />
           ) : null}
@@ -245,8 +246,43 @@ export function AnnotationsPanel({ tab }) {
     )
   }
 
+  const renderEditor = annotation => (
+    <div key={annotation.id} className="dr-ann-item" data-color={colorOf(annotation)} style={{ cursor: 'default' }}>
+      <div className="dr-ann-quote">{textOf(annotation)}</div>
+      <div style={STYLES.inlineForm}>
+        <Textarea
+          value={draft}
+          rows={4}
+          autoFocus
+          placeholder={translate(t, 'ann.notePlaceholder', 'Write a note…')}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.preventDefault()
+              saveEdit()
+            } else if (event.key === 'Escape') {
+              event.stopPropagation()
+              cancelEdit()
+            }
+          }}
+        />
+        <div style={STYLES.actionRow}>
+          <Button size="sm" variant="ghost" onClick={cancelEdit}>
+            {translate(t, 'common.cancel', 'Cancel')}
+          </Button>
+          <Button size="sm" variant="primary" onClick={saveEdit}>
+            {translate(t, 'common.save', 'Save')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+
   const renderItem = (annotation, withEdit) => {
+    if (editingId === annotation.id) return renderEditor(annotation)
     const note = noteOf(annotation).trim()
+    const activate = () => annotation.target?.kind === 'chat' && !annotation.target.blockId
+      ? startEdit(annotation) : focus(annotation.id)
     return (
       <div
         key={annotation.id}
@@ -254,12 +290,12 @@ export function AnnotationsPanel({ tab }) {
         data-color={colorOf(annotation)}
         role="button"
         tabIndex={0}
-        onClick={() => focus(annotation.id)}
+        onClick={activate}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
           if (!isActivationKey(event)) return
           event.preventDefault()
-          focus(annotation.id)
+          activate()
         }}
       >
         <div className="dr-ann-quote">{textOf(annotation)}</div>
@@ -278,12 +314,20 @@ export function AnnotationsPanel({ tab }) {
   if(activeTab==='focus')return <StudyMapPanel/>
 
   if (activeTab === 'highlights') {
-    const grouped = groupByColor(annotations)
+    const chatNotes = annotations.filter(a => a.target?.kind === 'chat')
+    const grouped = groupByColor(annotations.filter(a => a.target?.kind !== 'chat'))
+    if (chatNotes.length) title = translate(t, 'nav.highlightsShort', 'Marks')
     body =
       annotations.length === 0 ? (
         renderEmpty(translate(t, 'ann.empty', 'Highlights and notes will appear here.'))
       ) : (
         <div className="dr-ann-list">
+          {chatNotes.length > 0 && <div>
+            <div style={STYLES.groupHead}>{translate(t, 'ai.notes', 'AI notes')}
+              <span style={STYLES.groupCount}>{chatNotes.length}</span>
+            </div>
+            {chatNotes.map(annotation => renderItem(annotation, true))}
+          </div>}
           {PANEL_COLORS.map((color) => {
             const items = grouped[color]
             if (!Array.isArray(items) || items.length === 0) return null
@@ -309,41 +353,7 @@ export function AnnotationsPanel({ tab }) {
         renderEmpty(translate(t, 'reader.notes.empty', 'Select text to highlight or add a note.'))
       ) : (
         <div className="dr-ann-list">
-          {notesOnly.map((annotation) =>
-            editingId !== null && editingId === annotation.id ? (
-              <div key={annotation.id} className="dr-ann-item" data-color={colorOf(annotation)} style={{ cursor: 'default' }}>
-                <div className="dr-ann-quote">{textOf(annotation)}</div>
-                <div style={STYLES.inlineForm}>
-                  <Textarea
-                    value={draft}
-                    rows={4}
-                    autoFocus
-                    placeholder={translate(t, 'ann.notePlaceholder', 'Write a note…')}
-                    onChange={(event) => setDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                        event.preventDefault()
-                        saveEdit()
-                      } else if (event.key === 'Escape') {
-                        event.stopPropagation()
-                        cancelEdit()
-                      }
-                    }}
-                  />
-                  <div style={STYLES.actionRow}>
-                    <Button size="sm" variant="ghost" onClick={cancelEdit}>
-                      {translate(t, 'common.cancel', 'Cancel')}
-                    </Button>
-                    <Button size="sm" variant="primary" onClick={saveEdit}>
-                      {translate(t, 'common.save', 'Save')}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              renderItem(annotation, true)
-            ),
-          )}
+          {notesOnly.map(annotation => renderItem(annotation, true))}
         </div>
       )
   }

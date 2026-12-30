@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { hasOnlyParagraphReviewFailures, runVisualLayout } from '../client-src/layout-pipeline.js'
+import { canRefreshFailedPages, hasOnlyParagraphReviewFailures, layoutRetryPlan, runVisualLayout } from '../client-src/layout-pipeline.js'
 import { applyVisionLayout, VISION_LAYOUT_VERSION } from '../client-src/vision-layout.js'
 import { constrainMediaCaptions } from '../client-src/layout-captions.js'
 import { CONTENT_REVISION } from '../client-src/content-revision.js'
+import { layoutIssueSummary, layoutErrorText } from '../client-src/layout-issues.js'
+import { createT } from '../client-src/i18n.js'
 import { validateVisionPage } from '../shared/vision-contract.js'
 import { visionPageNumbers } from '../client-src/vision-render.js'
 import { hasScanBodyInk, restoreEmptyScanPages } from '../client-src/scan-page.js'
@@ -135,8 +137,225 @@ function apiFixture(failedPages = new Set()) {
   }
 }
 
+test('malformed layout replies save only safe format issue codes and retain individual retry', async () => {
+  const api=apiFixture()
+  api.stream = async (method, { pages:[{n}] }) => ({
+    model:'test', pages:[{ n, error:'private excerpt', code:'vision-invalid',
+      visionIssue:['incomplete', 'private issue', ['syntax'], 'constructor'][n-1] }],
+  })
+  const {content} = await runVisualLayout({api, doc:{id:'malformed'}, content:document(4), renderPages})
+  const saved = api.saves.at(-1).visionLayoutErrors
+  assert.deepEqual(saved.map(e=>e.visionIssue), ['incomplete',undefined,undefined,undefined])
+  assert.doesNotMatch(JSON.stringify(saved), /private|constructor/)
+  assert.deepEqual(layoutRetryPlan(content).singlePages,[1,2,3,4])
+})
+
+test('individual malformed page retry never requests other failed or pending review pages',async()=>{
+  const doc={id:'individual'},bad=apiFixture(new Set([1,3,4]))
+  const first=await runVisualLayout({api:bad,doc,content:document(5),renderPages})
+  const content=first.content
+  for (const e of content.visionLayoutErrors) {
+    if (e.page===3) Object.assign(e,{code:'media-caption',stage:'validation',original:true})
+    else e.code='vision-invalid'
+  }
+  const api=apiFixture()
+  assert.deepEqual(layoutRetryPlan(content).singlePages,[1,4])
+  await assert.rejects(runVisualLayout({doc,content,api,renderPages,retryFailed:true,retryPage:3}),/individual retry/)
+  assert.equal(api.calls.length,0)
+  const result=await runVisualLayout({doc,content,api,renderPages,retryFailed:true,retryPage:1})
+  assert.deepEqual(api.calls.filter(c=>c.method==='ai.visionLayout').map(c=>c.params.pages[0].n),[1])
+  assert.deepEqual(result.errors.map(e=>e.page),[3,4])
+  assert.deepEqual(layoutRetryPlan(result.content).pending,[4])
+  assert.equal(result.content.visionLayoutPages,3)
+  assert.equal(result.complete,false)
+})
+
 test('all pages are eligible, including pages without heuristic figure hints', () => {
   assert.equal(visionPageNumbers(document(41)).length,41)
+})
+
+test('mixed layout retry skips pending captions before rendering and preserves unrelated cross-page decisions', async () => {
+  const doc = { id: 'mixed' }, api = apiFixture(new Set([6]))
+  const stream = api.stream
+  api.stream = async (method, params) => {
+    const response = await stream(method,params)
+    if (method === 'ai.paragraphBoundaries') {
+      for (const decision of response.decisions) if (decision.id === 'p1-p2') decision.decision = 'merge'
+    }
+    return response
+  }
+  const {content} = await runVisualLayout({api,doc,content:document(7),renderPages})
+  assert.deepEqual(content.pages[0].blocks[0].continuedPages,[1,2])
+  // Simulate the old on-disk format with both partial and whole-page fallbacks.
+  const review = [3,4].map(page=>({page,stage:'validation',original:true,cacheOnly:true,message:'Cannot verify a unique caption for figure'}))
+  content.visionLayoutPages -= 2
+  content.visionLayoutErrors.unshift(...review)
+  const partial = content.pages[2], original = content.pages[3]
+  partial.vision = {...partial.vision,mediaContract:false,mediaFallback:true}
+  partial.layoutFailed = true
+  original.vision = undefined
+  original.layoutFailed = true
+  original.sourceBlocks = original.blocks
+  original.blocks = [{kind:'pageFigure',layoutFailed:true,id:'unparsed'}]
+  const plan = layoutRetryPlan(content)
+  assert.deepEqual(plan.pending,[6])
+  assert.deepEqual(plan.refresh,[3,4])
+  assert.equal(canRefreshFailedPages(content),true)
+  const run = async refreshFailed => {
+    const api = apiFixture(), rendered=[], progress=[]
+    const result = await runVisualLayout({api,doc,content:structuredClone(content),retryFailed:true,refreshFailed,
+      onProgress:p=>progress.push(p),renderPages:async input=>{rendered.push(...input.pageNumbers);await renderPages(input)}})
+    const expected = refreshFailed?[3,4]:[6]
+    assert.deepEqual(rendered,expected)
+    assert.ok(progress.some(p=>p.stage==='vision'&&p.done===expected.length&&p.total===expected.length))
+    const images = api.calls.filter(c=>c.method==='ai.visionLayout')
+    assert.deepEqual(images.map(c=>c.params.pages[0].n),expected)
+    assert.ok(images.every(c=>c.params.force===refreshFailed))
+    const boundaries = api.calls.flatMap(c=>c.params.boundaries??[])
+    assert.ok(boundaries.every(b=>expected.includes(b.fromPage)||expected.includes(b.toPage)))
+    assert.deepEqual(result.content.pages[0].blocks[0].continuedPages,[1,2])
+    assert.equal(result.complete,false)
+    return result
+  }
+  const ordinary=await run(false)
+  assert.deepEqual(ordinary.errors,review)
+  assert.deepEqual(ordinary.content.pages[2].blocks,partial.blocks)
+  assert.equal(ordinary.content.visionLayoutPages,5)
+  assert.deepEqual(layoutRetryPlan(ordinary.content).pending,[])
+  const explicit=await run(true)
+  assert.deepEqual(explicit.errors,content.visionLayoutErrors.slice(2))
+  assert.equal(explicit.content.visionLayoutPages,6)
+  const rejected=await runVisualLayout({api:apiFixture(new Set([3,4])),doc,content,retryFailed:true,refreshFailed:true,renderPages})
+  const saved = structuredClone(rejected.content)
+  const retained = layoutRetryPlan(saved)
+  assert.deepEqual(retained.pending,[6])
+  assert.deepEqual(retained.review.map(e=>e.refreshError.page),[3,4])
+  assert.deepEqual(saved.pages[2].blocks,partial.blocks)
+  const retry = apiFixture()
+  await runVisualLayout({api:retry,doc,content:saved,retryFailed:true,renderPages})
+  assert.deepEqual(retry.calls.flatMap(c=>c.params.pages?.map(y=>y.n)??[]),[6])
+})
+
+test('a caption-only checkpoint with unfinished pages resumes only the unfinished pages',async()=>{
+  const source=document(3),api=apiFixture(),doc={id:'interrupted'}
+  source.visionLayoutStatus='partial'
+  source.visionLayoutModel='test'
+  source.visionLayoutErrors=[{page:1,stage:'validation',original:true,code:'media-caption',message:'Localized message'}]
+  source.pages[0].layoutFailed=true
+  assert.deepEqual(layoutRetryPlan(source).pending,[2,3])
+  assert.equal(canRefreshFailedPages(source),false)
+  const output=await runVisualLayout({api,doc,content:source,retryFailed:true,renderPages})
+  assert.deepEqual(api.calls.filter(c=>c.method==='ai.visionLayout').map(c=>c.params.pages[0].n),[2,3])
+  assert.deepEqual(output.errors,source.visionLayoutErrors)
+  assert.equal(output.content.visionLayoutPages,2)
+})
+
+test('a provider pause drains in-flight pages, keeps deferred body text and retries only missing pages', async () => {
+  const doc = { id: 'paused' }, content = document(50)
+  const api = apiFixture(), called = [], released = []
+  const rpc = api.rpc, stream = api.stream
+  api.rpc = async (method, data) => {
+    if (method === 'ai.resumeProvider') released.push(data.task)
+    return rpc(method, data)
+  }
+  api.stream = async (method, params) => {
+    if (method !== 'ai.visionLayout') return stream(method, params)
+    const n = params.pages[0].n
+    called.push(n)
+    if (n === 2) {
+      await new Promise(resolve => setTimeout(resolve, 1))
+      return { model: 'WorkBuddy', pages: [{ n, code: 'model-auth-paused', error: 'Authentication failed' }] }
+    }
+    await new Promise(resolve => setTimeout(resolve, 5))
+    return stream(method, params)
+  }
+  const first = await runVisualLayout({api,doc,content,renderPages})
+  assert.deepEqual(called,[1,2,3,4])
+  assert.equal(first.complete,false)
+  assert.equal(first.content.visionLayoutPages,3)
+  assert.equal(first.errors.length,2)
+  assert.equal(first.errors[1].deferredPages.length,46)
+  assert.deepEqual(first.content.pages[49].blocks,content.pages[49].blocks)
+  assert.deepEqual(released,[])
+  api.stream = stream
+  api.calls.length = 0
+  const next = await runVisualLayout({api,doc,content:structuredClone(first.content),renderPages,retryFailed:true})
+  assert.deepEqual(released,['vision'])
+  assert.equal(next.complete,true)
+  assert.deepEqual(api.calls.filter(c=>c.method==='ai.visionLayout').map(c=>c.params.pages[0].n),[2,...first.errors[1].deferredPages])
+  assert.ok(api.calls.every(c=>!c.params.force))
+})
+
+test('legacy WorkBuddy gateway HTML is classified and hidden, while caption validation stays local', () => {
+  const t = createT({})
+  t.setLocaleOverride('zh-CN')
+  const error = {page:1,stage:'vision',message:'400: workbuddy 上游失败 (http 401) <html>401 Authorization Required</html>'}
+  const content = { visionLayoutErrors:[error] }
+  assert.match(layoutIssueSummary(content,t),/WorkBuddy.*鉴权失败.*重试排版/)
+  assert.match(layoutErrorText(error,t),/鉴权/)
+  assert.doesNotMatch(layoutErrorText(error,t),/html|400:/)
+  content.visionLayoutModel='WorkBuddy'
+  content.visionLayoutErrors=[{page:2,stage:'vision',code:'model-auth-paused'}]
+  assert.match(layoutIssueSummary(content,t),/WorkBuddy.*已暂停.*重试排版/)
+  assert.doesNotMatch(layoutIssueSummary(content,t),/网页登录|OAuth/i)
+  content.visionLayoutErrors=[{page:1,stage:'validation',message:'Cannot verify a unique caption for table 2'}]
+  assert.match(layoutIssueSummary(content,t),/图表配注/)
+  t.setLocaleOverride('en')
+  assert.match(layoutIssueSummary(content,t),/caption/)
+})
+
+test('a paused paragraph review still restores later batches of cached decisions', async () => {
+  const doc={id:'reviews'}, api=apiFixture()
+  const base=await runVisualLayout({api,doc,content:document(12),renderPages})
+  const content={...base.content,visionLayoutStatus:'partial',visionLayoutErrors:[{page:null,stage:'paragraphs',fromPage:1,toPage:2}]}
+  const reads=[]
+  api.stream=async (method,{boundaries,cacheOnly})=>{
+    assert.equal(method,'ai.paragraphBoundaries')
+    reads.push(cacheOnly)
+    return {decisions:boundaries.map(({id})=>id==='p1-p2'?{id,code:'model-auth-paused',error:'Paused'}:
+      {id,decision:id==='p10-p11'?'merge':'separate'})}
+  }
+  const next=await runVisualLayout({api,doc,content,renderPages,retryFailed:true})
+  assert.deepEqual(reads,[false,true])
+  assert.equal(next.errors.length,1)
+  assert.match(next.content.pages[9].blocks[0].text,/Page 11/)
+})
+
+test('a cache-only page remains local after a render failure, missing service or missing cache',async()=>{
+  const doc = { id:'local-only' }, api=apiFixture()
+  const original = { ...document(1), visionLayoutStatus:'partial',visionLayoutModel:'test',
+    visionLayoutErrors:[{ page:1,stage:'validation',message:'No text or visual regions could be verified on this page.' }] }
+  const run = (content,render=renderPages)=>runVisualLayout({api,doc,content,renderPages:render,retryFailed:true})
+  const unavailable = await run(original,async ({onPageError})=>onPageError(1,new Error('render timeout')))
+  const requests = []
+  api.stream = async (method, params) => {
+    requests.push(params.cacheOnly)
+    if (requests.length===1) throw Object.assign(new Error('Model unavailable'),{code:'vision-unavailable'})
+    return {pages:[{n:1,code:'vision-cache-miss',error:'No cache'}]}
+  }
+  const failed = await run(unavailable.content)
+  const next = await run(failed.content)
+  assert.equal(next.errors[0].code,'vision-cache-miss')
+  assert.deepEqual(requests,[true,true])
+})
+
+test('a requested fresh pass bypasses the cache for failed pages only',async()=>{
+  const doc = { id: 'fresh' }, api = apiFixture(new Set([2]))
+  const first = await runVisualLayout({api,doc,content:document(),renderPages})
+  const retry = apiFixture()
+  await runVisualLayout({api:retry,doc,content:first.content,retryFailed:true,refreshFailed:true,renderPages})
+  assert.deepEqual(retry.calls.filter(c=>c.method==='ai.visionLayout').map(c=>[c.params.pages[0].n,c.params.force]),[[2,true]])
+  assert.ok(retry.calls.filter(c=>c.method==='ai.paragraphBoundaries').every(c=>!c.params.force))
+})
+
+test('a partial snapshot must not offer an uncached retry for pages never attempted', async () => {
+  const snapshot = { ...document(4), visionLayoutStatus:'partial',visionLayoutModel:'test',
+    visionLayoutErrors:[{page:1,stage:'validation',original:true,message:'Missing caption'}] }
+  assert.equal(canRefreshFailedPages(snapshot),false)
+  assert.equal(canRefreshFailedPages({...snapshot,pages:[snapshot.pages[0]]}),true)
+  const api=apiFixture()
+  await runVisualLayout({api,doc:{id:'snapshot'},content:snapshot,retryFailed:true,refreshFailed:true,renderPages})
+  assert.deepEqual(api.calls.filter(c=>c.method==='ai.visionLayout' && c.params.force).map(c=>c.params.pages[0].n),[1])
 })
 
 test('an empty cached visual reply for an inked scan preserves the full PDF page and can be retried', async () => {
@@ -531,7 +750,7 @@ for (const engine of ['mineru', 'vision']) test(engine + ' publishes one caption
   assert.deepEqual(retry.content.pages.map(page => page.blocks), [first, second])
 })
 
-test('an uncaptioned crop with only a body reference is kept as an original page and really retried', async () => {
+test('an uncaptioned crop keeps its original page until a distinct fresh pass is requested', async () => {
   const source = { id: 'ref', kind: 'caption', text: 'Figure 1 shows the readings.', sourceRect: fromBox([.12, .44, .8, .47]) }
   const content = { pages: [{ n: 1, blocks: [source], sourceBlocks: [source] }] }
   const calls = []
@@ -553,7 +772,11 @@ test('an uncaptioned crop with only a body reference is kept as an original page
   assert.deepEqual(first.content.pages[0].sourceBlocks, [source])
   assert.match(first.errors[0].message, /unique caption/)
   corrected = true
-  const next = await runVisualLayout({ api, doc, content: first.content, retryFailed: true, renderPages })
+  const skipped = await runVisualLayout({api,doc,content:first.content,retryFailed:true,
+    renderPages:async()=>assert.fail('a page awaiting review must not be rendered on ordinary retry')})
+  assert.equal(skipped.content,first.content)
+  assert.deepEqual(calls,[false])
+  const next = await runVisualLayout({ api, doc, content: first.content, retryFailed: true, refreshFailed: true, renderPages })
   assert.equal(next.complete, true, JSON.stringify(next.errors))
   assert.deepEqual(calls, [false, true])
   assert.equal(next.content.pages[0].blocks.find(block => block.id === 'ref').kind, 'paragraph')

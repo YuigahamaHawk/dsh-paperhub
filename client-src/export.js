@@ -1,8 +1,11 @@
 // Export helpers: reading notes, AI summary, document text and the original file.
 import { downloadFile } from './util.js'
+import { answerEvidence, savedSummary } from './chat-evidence.js'
 import { mathTokenIssue, protectInlineMath, translatedMathSegments } from '../shared/inline-math.js'
 import { isTranslatable } from '../shared/translation-blocks.js'
 import { tableReadingOrder } from '../shared/media-index.js'
+import { readingContent } from './reading-flow.js'
+import { alignedListRows, listMarkdown } from './reading-list.js'
 
 function sanitizeFilename(name) {
   return String(name ?? 'document').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120)
@@ -20,6 +23,7 @@ function htmlToText(html) {
 /** Convert stored reading blocks to Markdown. */
 export function contentToMarkdown(content, { translate, inlineEntries } = {}) {
   if (content === null || typeof content !== 'object') return ''
+  content = readingContent(content)
   const lines = []
   const blocks = Array.isArray(content.blocks) ? content.blocks : Array.isArray(content.pages) ? tableReadingOrder(content.pages).flatMap((page) => (Array.isArray(page.blocks) ? page.blocks : [])) : []
   for (const block of blocks) {
@@ -27,7 +31,8 @@ export function contentToMarkdown(content, { translate, inlineEntries } = {}) {
     const record = inlineEntries?.[block.id]?.record
     const math = record?.enabled && record.maths && record.source === block.text ? record : null
     const original = typeof block.text === 'string' && block.text !== '' ? block.text : htmlToText(block.html ?? '')
-    const text = math ? inlineMarkdown(math.segments) : original
+    const source = math ? inlineMarkdown(math.segments) : original
+    const text = listMarkdown(source, math ? alignedListRows(block.listRows,source) : block.listRows)
     if (text.trim() === '') continue
     if (block.kind === 'heading') {
       const level = Math.min(6, Math.max(1, Number(block.level) || 2))
@@ -46,7 +51,8 @@ export function contentToMarkdown(content, { translate, inlineEntries } = {}) {
       const source = math ? protectInlineMath(math) : block.text
       if (entry?.status !== 'done' || (entry.source && entry.source !== source) || !entry.text?.trim() || (math && mathTokenIssue(source, entry.text))) continue
       const segments = math ? translatedMathSegments(entry.text, math) : null
-      lines.push(segments ? inlineMarkdown(segments) : entry.text.trim(), '')
+      const translated = segments ? inlineMarkdown(segments) : entry.text.trim()
+      lines.push(listMarkdown(translated,alignedListRows(block.listRows,translated)), '')
     }
   }
   return lines.join('\n')
@@ -61,17 +67,25 @@ export function notesToMarkdown({ doc, annotations = [], aux = {} }) {
   const lines = [`# ${doc?.title ?? 'Untitled'} — 读书笔记`, '']
   if (typeof doc?.author === 'string' && doc.author !== '') lines.push(`作者：${doc.author}`, '')
   if (typeof doc?.progress?.percent === 'number') lines.push(`阅读进度：${Math.round(doc.progress.percent * 100)}%`, '')
-  if (typeof aux?.summary === 'string' && aux.summary.trim() !== '') lines.push('## AI 摘要', '', aux.summary.trim(), '')
+  if (typeof aux?.summary === 'string' && aux.summary.trim() !== '') lines.push('## AI 摘要', '', answerEvidence(aux.summary.trim(), aux.summaryCitations).text, '')
+  const answers = annotations.filter(ann => ann.target?.kind === 'chat')
+  if (answers.length) {
+    lines.push(`## AI 笔记（${answers.length}）`, '')
+    for (const ann of answers) {
+      lines.push('### ' + String(ann.text || 'AI 助手').replace(/\s+/g, ' '), '', ann.note || '', '')
+    }
+  }
   const grouped = new Map()
   for (const ann of annotations) {
+    if (ann.target?.kind === 'chat') continue
     const key = ann.color ?? 'yellow'
     if (!grouped.has(key)) grouped.set(key, [])
     grouped.get(key).push(ann)
   }
   if (annotations.length === 0) {
     lines.push('_还没有高亮或批注。_')
-  } else {
-    lines.push(`## 批注（${annotations.length}）`, '')
+  } else if (grouped.size) {
+    lines.push(`## 批注（${annotations.length - answers.length}）`, '')
     const colorLabels = { yellow: '黄色', green: '绿色', blue: '蓝色', pink: '粉色', purple: '紫色' }
     for (const [color, list] of grouped) {
       lines.push(`### ${colorLabels[color] ?? color}`, '')
@@ -93,11 +107,18 @@ export function exportNotes({ doc, annotations, aux, t }) {
   t?.('toast.exported', 'File exported')
 }
 
-/** Download the AI summary of one document. */
+export function summaryToMarkdown({ doc, aux }) {
+  const summary = savedSummary(aux)
+  if (!summary) return ''
+  return `# ${doc?.title ?? 'Untitled'} — AI 摘要\n\n${answerEvidence(summary, aux.summaryCitations).text}\n`
+}
+
+/** Download the AI summary of one document, never a placeholder. */
 export function exportSummary({ doc, aux }) {
-  const summary = typeof aux?.summary === 'string' ? aux.summary : ''
-  const markdown = `# ${doc?.title ?? 'Untitled'} — AI 摘要\n\n${summary || '_尚未生成 AI 摘要。_'}\n`
+  const markdown = summaryToMarkdown({ doc, aux })
+  if (!markdown) return false
   downloadFile(`${sanitizeFilename(doc?.title)}-summary.md`, markdown, 'text/markdown;charset=utf-8')
+  return true
 }
 
 /** Download the document text as Markdown. */

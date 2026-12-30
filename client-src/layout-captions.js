@@ -443,11 +443,15 @@ function figureLegendLabels(checked, captions, verified, source) {
   return absorbed
 }
 
-export function pairCheckedMedia(page, checked, linkedTables) {
+// Re-run pairing from the original geometry when a neighboring page supplies
+// a continued-table caption. A provisional reading view is not new evidence.
+export function pairCheckedMedia(page, { mediaFallback: _previous, ...checked }, linkedTables) {
   const source = checked.sourceBlocks ?? page.sourceBlocks ?? page.visionSourceBlocks ?? page.blocks ?? []
   const captions = readCaptions(source, checked)
   const verified = matchCaptions(checked.regions, captions, checked, source)
   const matches = new Map(), paired = new Map()
+  const unpaired = new Set()
+  let failure
   for (const region of checked.regions.filter(isMedia)) {
     const caption = verified.get(region)
     const linked = !caption && region.kind === 'table' && linkedTables.get(JSON.stringify(region.bbox))
@@ -455,37 +459,64 @@ export function pairCheckedMedia(page, checked, linkedTables) {
       paired.set(region, { ...region, captionId: linked.captionId, number: linked.number })
       continue
     }
-    if (!caption) return { ...checked, error: `Cannot verify a unique caption for ${region.kind}${region.number ? ' ' + region.number : ''}`, original: true, unpairedMedia: region.kind }
+    if (!caption) {
+      unpaired.add(region)
+      // A table may still be resolved from the adjacent page.
+      if (!failure || region.kind === 'table') failure = { error: `Cannot verify a unique caption for ${region.kind}${region.number ? ' ' + region.number : ''}`, original: true, unpairedMedia: region.kind }
+      continue
+    }
     if (!matches.has(caption)) matches.set(caption, [])
     matches.get(caption).push(region)
   }
   const unmatched = captions.filter(caption => caption.explicit && ['figure', 'table'].includes(caption.kind) && !matches.has(caption))
   const legends = unmatched.length ? figureLegendLabels(checked, unmatched, verified, source) : new Map()
   const legendIds = new Set([...legends.values()].flat())
-  const missing = unmatched.find(caption => !legendIds.has(caption.ids[0]))
-  if (missing) return { ...checked, error: `Cannot verify the ${missing.kind} for its caption${missing.label ? ' ' + missing.label.number : ''}`, original: true }
+  const orphans = unmatched.filter(caption => !legendIds.has(caption.ids[0]))
+  const missing = orphans[0]
+  if (missing) failure ??= { error: `Cannot verify the ${missing.kind} for its caption${missing.label ? ' ' + missing.label.number : ''}`, original: true }
 
   for (const [caption, panels] of matches) {
     const region = mergePanels(panels, caption, captions, checked, source)
-    if (!region) return { ...checked, error: 'Several visual regions compete for one caption', original: true }
+    if (!region) {
+      failure ??= { error: 'Several visual regions compete for one caption', original: true }
+      for (const panel of panels) unpaired.add(panel)
+      continue
+    }
     const extra = panels.flatMap(panel => legends.get(panel) ?? [])
     paired.set(panels[0], { ...region, ...(extra.length ? {candidateIds:[...new Set([...(region.candidateIds ?? []), ...extra])]} : {}),
       captionId: caption.ids[0], number: caption.label?.number ?? region.number })
     for (const panel of panels.slice(1)) paired.set(panel, null)
   }
-  if (!paired.size) return { ...checked, mediaContract: true }
+  if (!paired.size && !failure) return { ...checked, mediaContract: true }
+  if (failure) {
+    // Never guess an association or a crop. A region with reliable bounds can
+    // be shown as an excerpt of the source PDF, outside the figure catalog.
+    // With no other readable content, showing the entire original is safer.
+    const body = new Set([...(checked.textBlocks ?? []).filter(g => !['artifact', 'caption'].includes(g.kind)).flatMap(g => g.ids),
+      ...(checked.paragraphs ?? []).flat(), ...(checked.captionFixes ?? []).filter(f => f.kind === 'paragraph').map(f => f.id)])
+    for (const caption of orphans) for (const id of caption.ids) body.delete(id)
+    const readable = source.some(b => body.has(b.id) && b.text?.trim()) ||
+      checked.regions.some(r => !unpaired.has(r) && r.renderAs !== 'text' && validBox(r.bbox))
+    if (!readable || [...unpaired].some(r => !validBox(r.bbox) || Number(r.confidence ?? 1) < .65)) return { ...checked, ...failure }
+    for (const region of unpaired) {
+      const extra = legends.get(region) ?? []
+      paired.set(region, { ...region, mediaFallback: true, number: null, captionId: null,
+        candidateIds: [...new Set([...(region.candidateIds ?? []), ...extra])] })
+    }
+  }
 
   // Keep each caption at its text-group position. Transfer its source IDs from
   // the previous owner, so the same text cannot also occur in prose or a crop.
-  const owner = new Map([...matches.keys()].flatMap(caption => caption.ids.map(id => [id, caption])))
+  const labels = [...matches.keys(), ...orphans]
+  const owner = new Map(labels.flatMap(caption => caption.ids.map(id => [id, caption])))
   const groups = [], placed = new Set()
   const place = caption => {
     if (placed.has(caption)) return
     placed.add(caption)
-    groups.push({ ids: caption.ids, kind: 'caption' })
+    groups.push({ ids: caption.ids, kind: 'caption', ...(orphans.includes(caption) && { mediaFallback: true }) })
   }
   const positions = new Map(source.map(({ id }, index) => [id, index]))
-  const ungrouped = [...matches.keys()].filter(caption => !caption.group).sort((a, b) => positions.get(a.ids[0]) - positions.get(b.ids[0]))
+  const ungrouped = labels.filter(caption => !caption.group).sort((a, b) => positions.get(a.ids[0]) - positions.get(b.ids[0]))
   for (const group of checked.textBlocks ?? []) {
     if (group.ids.every(id => legendIds.has(id))) continue
     const first = positions.get(group.ids[0])
@@ -505,14 +536,16 @@ export function pairCheckedMedia(page, checked, linkedTables) {
     }
     flush()
   }
-  for (const caption of matches.keys()) place(caption)
-  return {
-    ...checked,
-    mediaContract: true,
+  for (const caption of labels) place(caption)
+  const layout = {
+    mediaContract: !failure,
     textBlocks: groups,
     paragraphs: (checked.paragraphs ?? []).map(ids => ids.filter(id => !owner.has(id))).filter(ids => ids.length),
     captionFixes: (checked.captionFixes ?? []).filter(({ id }) => !owner.has(id) && !legendIds.has(id)),
     regions: checked.regions.map(region => paired.has(region) ? paired.get(region) : region).filter(Boolean)
       .map(region => ({ ...region, candidateIds: (region.candidateIds ?? []).filter(id => !owner.has(id)) })),
   }
+  // Keep the failed page and its untouched region list for the continuation
+  // pass. Only the reader may use the provisional representation below.
+  return failure ? { ...checked, ...failure, mediaFallback: layout } : { ...checked, ...layout }
 }

@@ -10,6 +10,7 @@ import {SaveStatus} from './save-status.jsx'
 import {ImportDialog} from './import-dialog.jsx'
 import {prepareImportFiles,collectDroppedFiles,importPath,abortImport,IMPORT_LIMITS} from './import-sources.js'
 import { normalizeTabs, closeTab } from '../shared/reader-tabs.js'
+import { createTabContentCache } from './tab-content.js'
 import {createPendingSaves} from '../shared/pending-saves.js'
 import { ToastHost, Button } from './ui.jsx'
 import { IconLibrary, IconSettings, IconReading, IconSpark, IconArrowLeft, IconBook } from './icons.jsx'
@@ -18,10 +19,12 @@ import { importPdf, PDF_ENGINE_VERSION } from './pdf-engine.js'
 import { applyLayoutPlan, buildLayoutWindows, LAYOUT_PLAN_VERSION } from './layout-plan.js'
 import { applyVisionLayout, VISION_LAYOUT_VERSION } from './vision-layout.js'
 import { renderVisionPages } from './vision-render.js'
-import { runVisualLayout, hasCurrentVisualLayout, hasFailedVisualLayout, hasOnlyParagraphReviewFailures } from './layout-pipeline.js'
+import { runVisualLayout, hasCurrentVisualLayout, hasFailedVisualLayout } from './layout-pipeline.js'
+import { layoutIssueSummary } from './layout-issues.js'
+import { splitLayoutIssues } from './layout-retry.js'
 import { applyFormulaLatex } from './layout.js'
 import { exportAllNotes, exportNotes, exportOriginal, exportSummary, exportText } from './export.js'
-import { debounce, downloadFile, uid } from './util.js'
+import { PAPER_THEMES, resolvePaper, debounce, downloadFile, uid } from './util.js'
 
 const h = React.createElement
 const CONNECTED=Object.freeze({status:'connected',revision:0})
@@ -64,6 +67,7 @@ function formulaCandidates(content) {
 export function createReaderWorkspace() {
   return {
     activeDocId: null, openDocIds: null, readers: new Map(), progress: new Map(), library: {}, auxWrites: new Map(),
+    tabContent: createTabContentCache(),
     extractions: new Map(), visionRuns: new Map(), layoutProgress: new Map(),
   }
 }
@@ -191,6 +195,8 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
     [api, t, toast, workspace],
   )
   const saveOpenTabs = React.useCallback(ids => {
+    if (workspace.openDocIds?.length === ids.length && ids.every((id, i) => id === workspace.openDocIds[i])) return
+    workspace.tabContent.retain(ids)
     workspace.openDocIds = ids
     patchSettings({ ui: { openDocIds: ids } }, { immediate: true })
   }, [patchSettings, workspace])
@@ -447,9 +453,10 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
       layoutStartSequence.current++
       const controller = new AbortController()
       visionRuns.set(doc.id, controller)
-      diag?.report?.('ai-vision-start', { docId: doc.id, force: options.force === true })
+      const mode = options.force ? 'rebuild' : options.refreshFailed ? 'refresh' : options.retryFailed ? 'retry' : 'initial'
+      diag?.report?.('ai-vision-start', { docId: doc.id, force: options.force === true, mode })
       try {
-        const result = await runVisualLayout({ api, doc, content, force: options.force === true, retryFailed: options.retryFailed === true, signal: controller.signal,
+        const result = await runVisualLayout({ api, doc, content, force: options.force === true, retryFailed: options.retryFailed === true, refreshFailed: options.refreshFailed === true, retryPage:options.retryPage, signal: controller.signal,
           onProgress: progress => {
             const next = { ...progress, docId: doc.id }
             layoutProgressByDoc.set(doc.id, next)
@@ -458,13 +465,15 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
           onContent: content => workspace.applyReaderPatch?.(doc.id, { content }),
           onPageTiming: timing => diag?.report?.('visual-page-client-timing',{docId:doc.id,...timing}),
         })
-        diag?.report?.('ai-vision-applied', { docId: doc.id, complete: result.complete, errors: result.errors, regions: result.regions, cachedPages: result.cachedPages, model: result.model })
-        const message = result.complete
+        const { failures, review } = splitLayoutIssues(result.content)
+        diag?.report?.('ai-vision-applied', { docId: doc.id, complete: result.complete, errors: failures, reviewPages: review.map(e => e.page), regions: result.regions, cachedPages: result.cachedPages, model: result.model })
+        const singleRepaired = options.retryPage !== undefined && !result.errors.some(e=>e.page === options.retryPage || e.deferredPages?.includes(options.retryPage))
+        const message = singleRepaired
+          ? t('reader.layout.pageRepaired','Layout restored for page {page}.',{page:options.retryPage})
+          : result.complete
           ? result.content.parser?.engine === 'mineru' ? t('parser.complete', 'Local structure parsing complete') : t('reader.visualComplete', 'AI visual layout complete')
-          : hasOnlyParagraphReviewFailures(result.content)
-            ? t('reader.visualParagraphsPartial')
-            : t('reader.visualPartial', 'Some pages failed. Completed pages are saved; retry to continue.')
-        toast(message, result.complete ? 'success' : 'error')
+          : layoutIssueSummary(result.content, t)
+        toast(message, singleRepaired || result.complete ? 'success' : failures.length ? 'error' : 'info')
         return result.content
       } catch (error) {
         const message = String(error?.message ?? error)
@@ -571,13 +580,15 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
       setState(current => ({ ...current, openDocIds: ids, openingDocId: id }))
       if (!options.resume) saveOpenTabs(ids)
       try {
-        const [{ doc, content }, annotationsResult, auxResult] = await Promise.all([
-          api.rpc('library.get', { id }),
+        const [snapshot, annotationsResult, auxResult] = await Promise.all([
+          workspace.tabContent.read(api, id),
           annotationSaves.flush(id).then(()=>api.rpc('annotations.list', { id })).catch(() => ({ annotations: [] })),
           Promise.resolve(workspace.auxWrites.get(id)).then(() => api.rpc('aux.get', { id })).catch(() => ({ aux: {} })),
         ])
         if (sequence !== openSequence.current) return
+        const { doc, content } = snapshot
         if (doc === null || doc === undefined) throw new Error('document not found')
+        workspace.tabContent.remember(id, snapshot)
         if (progressByDoc.has(id)) doc.progress = progressByDoc.get(id)
         workspace.activeDocId = id
         setState((current) => ({
@@ -603,7 +614,8 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
           // Background re-extraction after a layout-heuristic upgrade; no model tokens involved.
           extractContent(doc, 'refresh').catch(() => undefined)
         } else if (doc.format === 'pdf') {
-          if (!hasCurrentVisualLayout(content) && !hasFailedVisualLayout(content)) {
+          // Reopening a cancelled or interrupted run must not restart paid work.
+          if (!hasCurrentVisualLayout(content) && content.visionLayoutStatus !== 'partial') {
             // Render image pages after the first paint instead of blocking document open.
             scheduleInitialLayout(doc,content)
           }
@@ -900,13 +912,18 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
   const writeDocAux = React.useCallback((id, method, params) => {
     const previous = workspace.auxWrites.get(id) ?? Promise.resolve()
     const write = previous.then(() => api.rpc(method, { id, ...params }))
-      .catch(error => { diag?.recordError(method, error) })
+      .catch(error => {
+        diag?.recordError(method, error)
+        if (method === 'aux.appendChat' || params.patch?.chat) {
+          toast(t('ai.saveError', 'Could not save the conversation. Copy important answers before leaving.'), 'error')
+        }
+      })
     workspace.auxWrites.set(id, write)
     void write.then(() => {
       if (workspace.auxWrites.get(id) === write) workspace.auxWrites.delete(id)
     })
     return write
-  }, [api, diag, workspace])
+  }, [api, diag, workspace, t, toast])
 
   const saveDocAux = React.useCallback(
     (patch, docId=stateRef.current.doc?.id) => {
@@ -925,7 +942,7 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         const chat = Array.isArray(current.aux.chat) ? current.aux.chat : []
         return { ...current, aux: { ...current.aux, chat: [...chat, message].slice(-400) } }
       })
-      return writeDocAux(docId, 'aux.appendChat', { message })
+      return writeDocAux(docId, 'aux.appendChat', { message, compact: true })
     },
     [writeDocAux],
   )
@@ -953,8 +970,12 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         }
         if (doc === null) return
         if (kind === 'notes') exportNotes({ doc, annotations, aux, t })
-        else if (kind === 'summary') exportSummary({ doc, aux })
-        else if (kind === 'text') {
+        else if (kind === 'summary') {
+          if (!exportSummary({ doc, aux })) {
+            toast(t('reader.export.summaryEmpty', 'Choose “Summarize the document” in the AI assistant first. Chat answers are not included.'))
+            return
+          }
+        } else if (kind === 'text') {
           if (translate?.enabled) await translate.restoreCached?.().catch(() => undefined)
           exportText({ doc, content, translate, inlineEntries })
         }
@@ -1011,6 +1032,7 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
         const ids = docs.map(doc => doc.id)
         const openDocIds = normalizeTabs(workspace.openDocIds ?? settingsResult?.settings?.ui?.openDocIds, ids)
         const resumeId = ids.includes(workspace.activeDocId) ? workspace.activeDocId : null
+        workspace.tabContent.retain(openDocIds)
         workspace.openDocIds = openDocIds
         workspace.activeDocId = resumeId
         annotationSaves.recover(ids)
@@ -1053,7 +1075,8 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
   }, [annotationSaves, api, ctx, diag, openDoc, t, workspace])
 
   const interfaceDark = useInterfaceDark(state.settings)
-  const styleVars = React.useMemo(() => readerStyleVars(state.settings, interfaceDark), [state.settings, interfaceDark])
+  const paper = resolvePaper(state.settings, interfaceDark)
+  const styleVars = React.useMemo(() => readerStyleVars(state.settings, paper), [state.settings, paper])
 
   // Live diagnostics breadcrumb: proves the panel component actually rendered in this page.
   React.useEffect(() => {
@@ -1115,10 +1138,10 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
           visionLayout(current.doc, current.content, { force: true }).catch(() => undefined)
         }
       },
-      retryVisionLayout: () => {
+      retryVisionLayout: (refreshFailed = false, retryPage) => {
         const current = stateRef.current
         if (current.doc && hasFailedVisualLayout(current.content)) {
-          visionLayout(current.doc, current.content, { retryFailed: true }).catch(() => undefined)
+          visionLayout(current.doc, current.content, { retryFailed: true, refreshFailed: refreshFailed === true, retryPage }).catch(() => undefined)
         }
       },
       resumeVisionLayout: () => {
@@ -1195,7 +1218,8 @@ export function ReaderApp({ api, t, diag, ctx, workspace: sharedWorkspace }) {
       {
         className: 'dr-root',
         style: styleVars,
-        'data-dr-dark': interfaceDark ? 'true' : 'false',
+        'data-dr-view': state.view,
+        'data-dr-dark': state.view === 'reader' ? paper === PAPER_THEMES.dark : interfaceDark,
         onDragEnter,
         onDragOver,
         onDragLeave,

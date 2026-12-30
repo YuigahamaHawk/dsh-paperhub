@@ -1,7 +1,7 @@
 // Rasterize requested PDF pages one at a time. The caller controls how many
 // resulting images can be in flight to the visual model.
 
-import { loadPdfjs, renderPdfPage } from './pdf-engine.js'
+import { loadPdfjs, renderPdfPage, PDF_ENGINE_VERSION } from './pdf-engine.js'
 import { pageInk } from './figure-geometry.js'
 import { readNativeCaptionLabels } from './pdf-caption-labels.js'
 
@@ -41,16 +41,17 @@ export function candidatesForPage(page) {
 /**
  * @returns {Promise<Array<{n:number,imageBase64:string,width:number,height:number,pageCount:number,candidates:Array}>>}
  */
-export async function renderVisionPages({ api, docId, content, limit = Infinity, pageNumbers, signal, onPage, onPageError, captureInk = false, onProgress = () => undefined }) {
+export async function renderVisionPages({ api, docId, content, limit = Infinity, pageNumbers, signal, onPage, onPageError, shouldStop, captureInk = false, onProgress = () => undefined }) {
   const numbers = pageNumbers ?? visionPageNumbers(content, limit)
   const pages = []
-  await forRenderedPages({ api, docId, numbers, signal }, async (n, canvas, pdf, index, started, pdfPage) => {
+  await forRenderedPages({ api, docId, numbers, signal, shouldStop }, async (n, canvas, pdf, index, started, pdfPage) => {
     const source = pdfjsPage(content, n)
     const previous = source.sourceBlocks ?? source.visionSourceBlocks ?? source.blocks
     const blocks = await readNativeCaptionLabels(source, pdfPage).catch(() => previous)
     const recovered = blocks === previous ? undefined : blocks
     const payload = {
       n,
+      renderVersion: PDF_ENGINE_VERSION,
       imageBase64: canvas.toDataURL('image/jpeg', 0.88).replace(/^data:image\/jpeg;base64,/, ''),
       width: canvas.width,
       height: canvas.height,
@@ -105,11 +106,12 @@ export async function recoverPrintedLabels({ api, docId, pages, signal }) {
   return restored
 }
 
-async function forRenderedPages({ api, docId, numbers, signal }, visit, onPageError) {
+async function forRenderedPages({ api, docId, numbers, signal, shouldStop }, visit, onPageError) {
   if (!numbers.length) return
   await withOriginalPdf({ api, docId, signal }, async pdf => {
     for (const [index, n] of numbers.entries()) {
       if (signal?.aborted) throw new Error('Layout cancelled')
+      if (shouldStop?.()) break
       let page, rendered
       const started=performance.now()
       try {

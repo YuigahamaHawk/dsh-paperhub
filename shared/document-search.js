@@ -7,7 +7,7 @@ export function indexDocumentSearch(blocks, query, { entries, translated = false
   const needle = String(query ?? '').trim()
   const groups = []
   let total = 0
-  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g,'\\s+'), 'giu')
   function add(block, text, translated) {
     let count = 0
     while (pattern.exec(text)) count++
@@ -42,7 +42,9 @@ export function indexDocumentSearch(blocks, query, { entries, translated = false
       while (index < end && (match = pattern.exec(text))) {
         if (index++ < start) continue
         const at = match.index, after = at + match[0].length
-        results.push({ query:needle, blockId: block.id, page: block.page, translated: group.translated, start: at,
+        const ranges = block.sourceRanges?.filter(range => group.translated || (range.end > at && range.start < after))
+        const page = ranges?.[0]?.page ?? block.page, last = ranges?.at(-1)?.page
+        results.push({ query:needle, blockId: block.id, page, ...(last && last !== page ? {endPage:last} : {}), translated: group.translated, start: at,
           before: text.slice(Math.max(0, at - 40), at), match: match[0], after: text.slice(after, after + 60) })
       }
     }

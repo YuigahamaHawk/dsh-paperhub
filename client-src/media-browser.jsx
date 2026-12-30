@@ -1,20 +1,22 @@
 import React from 'react'
 import {useReader} from './store.jsx'
 import {mediaCatalog} from '../shared/media-index.js'
-import {Button, IconButton, EmptyState, LoadingBlock} from './ui.jsx'
+import {Button, IconButton, EmptyState, LoadingBlock, SegmentedControl} from './ui.jsx'
 import {IconGrid, IconClose, IconPlus, IconBook, IconChat} from './icons.jsx'
 
 const h = React.createElement
 const listingLabels = { algorithm: 'Algorithm', code: 'Code', listing: 'Listing' }
 const labelFor = (entry, t) => t(`media.${entry.kind}`, listingLabels[entry.kind] ?? entry.kind) + (entry.number ? ` ${entry.number}` : '')
+const descriptionFor = (entry, t) => entry.caption || entry.snippet ||
+  (entry.section ? t('media.inSection', 'In {section}', {section: entry.section}) : '')
 
 function Caption({entry, reader}) {
   const service = reader.translate
   const subscribe = React.useCallback(listener => service?.subscribe?.(listener) ?? (() => {}), [service])
-  const snapshot = React.useCallback(() => service?.get?.(entry.captionId), [service, entry.captionId])
+  const snapshot = React.useCallback(() => entry.captionId ? service?.get?.(entry.captionId) : undefined, [service, entry.captionId])
   const translated = React.useSyncExternalStore(subscribe, snapshot, snapshot)
   return h(React.Fragment, null,
-    h('span', {className:'dr-media-caption-source'}, entry.caption || labelFor(entry, reader.t)),
+    h('span', {className:'dr-media-caption-source'}, descriptionFor(entry, reader.t) || labelFor(entry, reader.t)),
     service?.enabled && translated?.status === 'done' && (!translated.source || translated.source === entry.caption)
       ? h('span', {className:'dr-media-caption-translation'}, translated.text) : null)
 }
@@ -26,12 +28,30 @@ export function MediaPanel() {
     setFilter(value)
     if (reader.session) reader.session.ui.mediaFilter = value
   }
-  const catalog = React.useMemo(() => mediaCatalog(media), [media])
+  const figures = React.useMemo(() => mediaCatalog(media), [media])
+  const boxes = React.useMemo(() => media.filter(entry => entry.kind === 'box'), [media])
+  const [group, setGroup] = React.useState(reader.session?.ui.mediaGroup ?? 'figures')
+  const showBoxes = boxes.length > 0 && group === 'boxes'
+  const catalog = showBoxes ? boxes : figures
   if (!images) return h(LoadingBlock, {label:t('reader.loading', 'Opening document…')})
+  const placeholder = showBoxes ? t('media.findBox','Find a callout…') : t('media.find','Find a figure or table…')
   const query = filter.trim().toLocaleLowerCase()
-  const visible = catalog.filter(entry => `${labelFor(entry,t)} ${entry.caption} ${entry.parts?.map(p => p.page).join(' ') ?? entry.page ?? ''}`.toLocaleLowerCase().includes(query))
+  const visible = !query ? catalog : catalog.filter(entry => `${labelFor(entry,t)} ${descriptionFor(entry,t)} ${entry.parts?.map(p => p.page).join(' ') ?? entry.page ?? ''}`.toLocaleLowerCase().includes(query))
   return h('div', {className:'dr-media-index'},
-    h('input', {className:'dr-media-filter', value:filter, onChange:event=>changeFilter(event.target.value), placeholder:t('media.find','Find a figure or table…'), 'aria-label':t('media.find','Find a figure or table…')}),
+    boxes.length > 0 ? h('div',{style:{marginBottom:8}},h(SegmentedControl, {
+      value:showBoxes?'boxes':'figures',
+      options:[
+        {value:'figures',label:t('media.tab','Figures')+' '+figures.length},
+        {value:'boxes',label:t('media.boxes','Callouts')+' '+boxes.length},
+      ],
+      onChange:value=>{
+        if (group === value) return
+        setGroup(value)
+        if (reader.session) reader.session.ui.mediaGroup = value
+        changeFilter('')
+      },
+    })) : null,
+    h('input', {className:'dr-media-filter', value:filter, onChange:event=>changeFilter(event.target.value), placeholder, 'aria-label':placeholder}),
     catalog.length === 0 ? h(EmptyState,{icon:h(IconGrid,{size:22}),title:t('media.empty','No figures indexed'),body:t('media.emptyHint','Extracted figures, tables and EPUB images appear here.')}) : null,
     visible.map(entry=>h(MediaCard,{key:entry.id+'|'+JSON.stringify(entry.block.cropRect??entry.block.rect),entry,reader,images})),
     catalog.length > 0 && visible.length === 0 ? h('p',null,t('reader.search.noResults','No matches')) : null)
@@ -43,6 +63,7 @@ function MediaCard({entry:group,reader,images}){
   const host=React.useRef(null),[src,setSrc]=React.useState(''),[failed,setFailed]=React.useState(false),[visible,setVisible]=React.useState(false)
   const [attempt, setAttempt] = React.useState(0)
   const {t}=reader
+  const description = descriptionFor(entry, t)
   const selected = reader.askSource?.kind === 'media' && reader.askSource.id === entry.id
   const source = {
     kind: 'media', id: entry.id, title: labelFor(entry, t), page: entry.page, mediaKind: entry.kind,
@@ -64,9 +85,9 @@ function MediaCard({entry:group,reader,images}){
   return h('div',{className:`dr-media-card${selected ? ' is-selected' : ''}`,ref:host},
     group.parts?.length > 1 ? h('select',{value:entry.id,'aria-label':labelFor(entry,t),onChange:event=>{setSrc('');setFailed(false);setPartId(event.target.value)}},
       group.parts.map(part=>h('option',{key:part.id,value:part.id},`p. ${part.page}`))) : null,
-    h('button',{type:'button',className:'dr-media-item',title:entry.caption,'data-media-id':entry.id,'aria-pressed':selected,onClick:select},
+    h('button',{type:'button',className:'dr-media-item',title:description,'data-media-id':entry.id,'aria-pressed':selected,onClick:select},
       h('span',{className:'dr-media-thumbnail'},src?h('img',{src,alt:labelFor(entry,t),loading:'lazy',onError:()=>{setSrc('');setFailed(true)}}):h('span',null,failed?t('media.thumbnailFailed','Preview unavailable'):t('media.thumbnailLoading','Loading preview…'))),
-      h('span',{className:'dr-media-item-meta'},labelFor(entry,t),entry.page?` · p.${entry.page}`:''),entry.caption?h(Caption,{entry,reader}):null),
+      h('span',{className:'dr-media-item-meta'},labelFor(entry,t),entry.page?` · p.${entry.page}`:''),description?h(Caption,{entry,reader}):null),
     src || selected || failed ? h('div',{className:'dr-media-card-actions'},
       failed ? h(Button,{size:'sm',variant:'ghost',onClick:()=>{setFailed(false);setAttempt(n=>n+1)}},t('media.retry','Retry preview')) : null,
       failed && reader.doc.format === 'pdf' && entry.page ? h(Button,{size:'sm',variant:'ghost',onClick:()=>reader.jumpTo({page:entry.page})},t('media.original','Open original page')) : null,

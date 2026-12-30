@@ -13,6 +13,7 @@
 import React from 'react'
 import { useReader } from './store.jsx'
 import { ParagraphBlock } from './paragraph.jsx'
+import { ReflowWindow } from './reflow-window.jsx'
 
 const h = React.createElement
 
@@ -76,7 +77,7 @@ export function EpubContent({ content }) {
         className: 'dr-reader-content',
         'data-epub-content': hasToc ? 'toc' : 'flat',
       },
-      blocks.map((block, index) => {
+      h(ReflowWindow, { reader, blocks, renderBlock: (block, index) => {
         if (block === null || block === undefined || typeof block !== 'object') return null
         const blockId = typeof block.id === 'string' ? block.id : ''
         const key = blockId !== '' ? blockId : `epub-block-${index}`
@@ -84,7 +85,7 @@ export function EpubContent({ content }) {
           return h(HeadingBlock, { key, block, registerBlockEl })
         }
         return h(ParagraphBlock, { key, block })
-      }),
+      } }),
     ),
   )
 }

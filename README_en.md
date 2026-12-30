@@ -30,7 +30,7 @@ Keep papers and ebooks in one library. Read each paragraph alongside its transla
 
 ### AI-assisted reflow
 
-Turn PDFs with multiple columns, wide figures, or equations into a continuous reading view. Browse the nested table of contents and figure thumbnails, then jump back to the original PDF page whenever you need to check the layout. Inline formulas can also be refined one paragraph at a time.
+Turn PDFs with multiple columns, wide figures, or equations into a continuous reading view. Browse chapters in the sidebar or switch between figures and callouts. Jump from a thumbnail to the original PDF, or refine inline formulas one paragraph at a time. Search results show the original page range when a match crosses a restored page break.
 
 ![Reflowing a complex PDF and checking the original](docs/media/layout.gif)
 
@@ -50,15 +50,19 @@ Generate an overview of a paper's background, aims, methods, results, and limita
 
 Select text, a figure or table, or a key point, then choose **Ask** to attach it to your question in the **AI assistant**. Switch models at the top of the assistant. Models that accept images can use the selected figure together with its caption.
 
+Choose **Whole document** or **Current section** as the search scope. PaperHub selects passages locally using your question, reading position, and earlier discussion. Cached translations can help match keywords. Ask a follow-up or name a page, figure, or table. Long documents are sampled. Click a reference such as **[P12]** to check the source. Models can miss references or misread a passage.
+
+Scroll up to pause automatic scrolling and click the down arrow to return to the latest message. Copy, regenerate, or bookmark an answer using the buttons below it. Bookmarks appear under **Marks → AI notes**. You can edit them and export them with your reading notes. Clearing the conversation keeps your bookmarks.
+
 ![Asking the AI assistant about text or a figure](docs/media/assistant.gif)
 
 ### Annotations and export
 
-Highlight selected text or attach a note, then use the sidebar to return to the passage and edit the note. With translations visible, **More → Export full text** writes the original paragraphs and their available translations to Markdown in reading order. Reading notes and AI summaries can be exported separately.
+Highlight selected text or attach a note, then use the sidebar to return to the passage and edit the note. With translations visible, **More → Export full text** writes the original paragraphs and their available translations to Markdown in reading order. Before exporting an AI summary, choose **Summarize** in the assistant. Ordinary chat replies stay out of the summary. Bookmark any replies you want to include in your reading notes.
 
 ### Personalize the reading view
 
-Adjust the theme, paper color, font, type size, line and paragraph spacing, and column width. Switch between the reflowed and original PDF views as you read.
+The reader keeps your place as you adjust type size, line spacing and column width. **Auto** paper follows the reading theme. Choose Paper, Sepia, Green or Night to change the tabs, toolbar, text, table of contents and AI assistant together. Original PDF pages and figures keep their colors. The library follows the DSH theme.
 
 ![Customizing paper color, typography, and layout](docs/media/appearance.gif)
 
@@ -106,7 +110,15 @@ Open **AI Models → Translation engine** in reader settings to choose a machine
 
 ### Use WorkBuddy credits
 
-Sign in to WorkBuddy, then install and enable **dsh-connect-workbuddy** from **Add plugin** in DSH. You can then select a WorkBuddy model in PaperHub. Check credit usage in your WorkBuddy account. The integration is provided by an independent plugin maintained by **dingminhua**. [Source and installation](https://github.com/dingminhua/dsh-connect-workbuddy)
+Install and enable **[dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy)** from **Add plugin** in DSH. Switch the current DSH model to WorkBuddy and select **DSH current model** in PaperHub. The connector, maintained by **dingminhua**, manages sign-in. Check your WorkBuddy account for actual charges.
+
+If authentication fails, check your sign-in in the connector. After three consecutive authentication failures, PaperHub pauses new requests to that provider and keeps completed results. Once access is restored, choose **More → Retry layout** or **Resume translation**. Retrying a single passage leaves the document queue paused.
+
+**More → Retry layout** shows how many pages will be processed. It skips completed pages and pages with uncertain figure or table captions. Open **Caption review** to see which pages retained readable content and which show the original PDF. You can check the original or reprocess just the pages awaiting review.
+
+If the vision model returns invalid layout data, select **Retry this page** below the original page and confirm. Only that page is sent for visual layout. The model may charge for processing it and checking paragraph boundaries with adjacent pages.
+
+**Rebuild entire document** bypasses the cache and processes every page. Both rebuilding the document and reprocessing pages awaiting review require confirmation and may use additional credits with an online model.
 
 ## Development
 

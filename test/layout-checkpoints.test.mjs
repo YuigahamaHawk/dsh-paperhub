@@ -7,6 +7,7 @@ import {ReaderStore} from '../host/store.js'
 import {createRpcSurface} from '../host/rpc.js'
 import {createApi} from '../client-src/api.js'
 import {CONTENT_REVISION} from '../client-src/content-revision.js'
+import {createTabContentCache} from '../client-src/tab-content.js'
 
 const id='checkpoint-test'
 const baseline={kind:'pdf', pageCount:3, toc:[], figurePages:[], parser:{engine:'mineru'},
@@ -26,6 +27,41 @@ async function fixture(t) {
   await store.addDoc({id,format:'pdf',name:'Test.pdf',storedPath:original,content:baseline})
   return {dir,store,base:store.paths.content(id),progress:store.paths.layoutProgress(id)}
 }
+
+test('a tab hit skips the body read, but sees fresh metadata, checkpoints, saves and restores', async t => {
+  const {store,base}=await fixture(t)
+  const route=createRpcSurface({store,version:'test'}).routes[0]
+  const api=createApi({fetchImpl:(_url,options)=>route.fetch(new Request('http://local/api/dsh-reader/rpc', options))})
+  t.after(()=>api.dispose())
+  const cache=createTabContentCache()
+  const initial=await cache.read(api,id)
+  cache.remember(id,initial)
+  assert.equal(initial.contentBytes,(await stat(base)).size)
+  const read=store.readCurrentSnapshot.bind(store)
+  let reads=0
+  store.readCurrentSnapshot=(...args)=>{reads++;return read(...args)}
+  await api.rpc('library.update',{id,patch:{title:'Updated'}})
+  const hit=await cache.read(api,id)
+  assert.equal(hit.doc.title,'Updated')
+  assert.equal(hit.content,initial.content)
+  assert.equal(reads,0)
+  assert.equal((await api.rpc('library.get',{id,ifRevision:hit.revision})).content,undefined)
+  await store.backupContent(id)
+  const {runId}=await store.beginLayout(id,hit.revision)
+  await store.saveLayoutPage(id,runId,page(2),meta(2))
+  const partial=await cache.read(api,id)
+  assert.notEqual(partial.revision,hit.revision)
+  assert.deepEqual(partial.content.pages[1],page(2))
+  assert.equal(partial.contentBytes,undefined)
+  await store.saveContentSnapshot(id,{...partial.content,visionLayoutStatus:'complete'},runId)
+  const final=await cache.read(api,id)
+  cache.remember(id,final)
+  assert.equal((await cache.read(api,id)).content,final.content)
+  await store.restoreContentSnapshot(id)
+  assert.deepEqual(JSON.parse(JSON.stringify((await cache.read(api,id)).content)),baseline)
+  await store.removeDoc(id)
+  await assert.rejects(cache.read(api,id),{code:'not-found'})
+})
 
 test('browser RPC keeps the revision through a layout, rejects stale edits and restores the backup', async t => {
   const {store}=await fixture(t)

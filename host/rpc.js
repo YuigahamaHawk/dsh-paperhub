@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { AiGateway } from './ai.js'
 import { ZoteroService } from './zotero.js'
-import { ReaderStore } from './store.js'
+import { ReaderStore, isChatCitationId } from './store.js'
 import {
   ReaderError,
   eventStream,
@@ -32,6 +32,20 @@ export const FILE_PATH = '/api/dsh-reader/file'
 export const STREAM_PATH = '/api/dsh-reader/stream'
 
 const MAX_UPLOAD_BYTES = 300 * 1024 * 1024
+
+// Only labels from this turn's source map that survive the UTF-8 budget may
+// be referenced. A string resembling a citation in a PDF or older answer
+// cannot, on its own, establish a new source.
+function chatEvidenceIds(context, focus, passages) {
+  const requested = Array.isArray(context.citationIds) ? context.citationIds
+    : Array.isArray(context.citations) ? context.citations.slice(0, 24).map(item => item?.id) : null
+  if (!requested) return null // Legacy client using plain page/section labels.
+  const visible = new Set()
+  for (const text of [focus, passages]) {
+    for (const match of text.matchAll(/^\[(S[1-9]\d{0,3})\][ \t]+\S/gm)) visible.add(match[1])
+  }
+  return [...new Set(requested.slice(0, 24).filter(id => isChatCitationId(id) && visible.has(id)))]
+}
 
 function desktopDirectoryOpener() {
   if (!process.versions.electron) return null
@@ -167,10 +181,11 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
 
     async 'library.get'(params) {
       await store.init()
-      const id = String(plainObject(params).id ?? '')
+      const {id: rawId, ifRevision} = plainObject(params)
+      const id = String(rawId ?? '')
       const doc = store.getDoc(id)
       if (doc === null) throw new ReaderError('not-found', `document ${id} does not exist`)
-      return { doc, ...await store.getContentSnapshot(id) }
+      return { doc, ...await store.getContentSnapshot(id, typeof ifRevision === 'string' ? ifRevision : undefined) }
     },
 
     async 'library.update'(params) {
@@ -221,7 +236,9 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
 
     async 'inline.list'(params) {
       await store.init()
-      const id=String(plainObject(params).id??'')
+      const src = plainObject(params), id = String(src.id ?? '')
+      // The reader already has the document. Older clients still expect a merged list.
+      if (src.storedOnly === true) return { storedOnly: true, blocks: await store.getInlineMath(id) }
       return { blocks: contentInlineRecords(await store.getContent(id),await store.getInlineMath(id)) }
     },
 
@@ -267,14 +284,17 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       await store.init()
       const src = plainObject(params)
       const message = plainObject(src.message)
-      if (typeof message.id !== 'string' || !message.id || typeof message.content !== 'string' || !message.content.trim()) {
+      if (typeof message.id !== 'string' || !message.id.trim() || message.id.length > 512 ||
+        typeof message.content !== 'string' || !message.content.trim()) {
         throw new ReaderError('bad-request', 'A chat message needs an id and text.')
       }
       const aux = await store.mergeAux(String(src.id ?? ''), current => {
         const chat = Array.isArray(current.chat) ? current.chat : []
         return chat.some(item => item?.id === message.id) ? {} : { chat: [...chat, message] }
       })
-      return { aux }
+      // The live chat already holds the optimistic message. Acknowledge only
+      // after the atomic write, without echoing hundreds of messages per turn.
+      return src.compact === true ? { saved: true } : { aux }
     },
 
     async 'settings.get'() {
@@ -291,6 +311,12 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
     async 'ai.models'() {
       await store.init()
       return ai.models()
+    },
+
+    async 'ai.resumeProvider'(params) {
+      await store.init()
+      const src = plainObject(params)
+      return ai.resumeProvider(src.task, src.modelRef)
     },
 
     async 'ai.translationCache'(params) {
@@ -354,9 +380,10 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       const context = plainObject(src.context)
       const docTitle = typeof context.title === 'string' ? context.title : ''
       const contextText = truncateBytes(typeof context.text === 'string' ? context.text : '', settings.ai.chat.maxContextChars)
-      const passages = context.sourceKind && typeof context.passages === 'string'
+      const passages = typeof context.passages === 'string'
         ? truncateBytes(context.passages, Math.max(0, settings.ai.chat.maxContextChars - Buffer.byteLength(contextText, 'utf8')))
         : ''
+      const evidenceIds = chatEvidenceIds(context, contextText, passages)
       const figureImage = typeof context.figureImage === 'string' ? context.figureImage : undefined
       const systemParts = [
         'You are the reading assistant inside dsh-paperhub, an immersive document reader.',
@@ -370,25 +397,61 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       if (contextText.trim() !== '') {
         const heading = context.sourceKind ? 'Selected source' : 'Current document'
         systemParts.push(`# ${heading}\n${docTitle !== '' ? `Title: ${docTitle}\n` : ''}\n---\n${contextText}\n---`)
+      } else if (docTitle && passages.trim()) {
+        systemParts.push('Title: ' + docTitle)
       }
       if (passages.trim()) {
-        systemParts.push('Use the selected source as the focus. Relate it to evidence in the document passages below and cite their supplied page or section labels for claims drawn from them.',
-          '# Supporting passages from the same document\n---\n' + passages + '\n---')
+        if (context.sourceKind) systemParts.push('Use the selected source as the focus and relate it to the supporting passages.')
+        if (!evidenceIds) systemParts.push('Cite the supplied page or section labels for claims drawn from the passages.')
+        systemParts.push('# Supporting passages from the same document\n---\n' + passages + '\n---')
+      }
+      if (evidenceIds) {
+        systemParts.push('Only excerpts of the document may be available. If evidence is missing, say what cannot be established. Distinguish your inferences from the author’s claims. Previous conversation is not evidence.')
+        if (evidenceIds.length) {
+          const labels = evidenceIds.map(id => '[' + id + ']')
+          systemParts.push('For each document-based claim, cite its supporting excerpt immediately after the claim using the exact bracketed label, e.g. ' + labels[0] + '. Use separate labels for multiple sources. The only allowed labels for this answer are ' + labels.join(', ') + '. Never invent a citation or reuse a label from earlier turns.')
+        } else {
+          systemParts.push('No numbered evidence is available. Do not add numbered source labels.')
+        }
       }
       const messages = Array.isArray(src.messages) ? src.messages : []
-      let text = ''
-      const result = await ai.chat({
-        messages,
-        system: systemParts.join('\n\n'),
-        ref: src.modelRef,
-        figureImage,
-        signal,
-        maxTokens: Math.min(8192, Math.max(1024, Number(settings.ai.chat.maxContextChars) > 0 ? 4096 : 2048)),
-        temperature: 0.5,
-        onDelta: (delta) => emit('delta', { type: 'delta', text: delta }),
-      })
+      const system = systemParts.join('\n\n')
+      const started = Date.now()
+      let firstTextMs = null, firstReasoningMs = null, result
+      const progress = stage => {
+        if (evidenceIds) emit('progress', { type: 'progress', value: { stage } })
+      }
+      try {
+        signal?.throwIfAborted()
+        progress('thinking')
+        result = await ai.chat({
+          messages, system, ref: src.modelRef, figureImage, signal,
+          maxTokens: 4096, temperature: 0.5,
+          onActivity(kind) {
+            if (kind === 'reasoning' && firstReasoningMs === null) {
+              firstReasoningMs = Date.now() - started
+              if (firstTextMs === null) progress('reasoning')
+            }
+          },
+          onDelta(delta) {
+            if (!delta) return
+            firstTextMs ??= Date.now() - started
+            emit('delta', { type: 'delta', text: delta })
+          },
+        })
+        signal?.throwIfAborted()
+      } finally {
+        // The diagnostics tail is exposed via health. Never include document,
+        // message, model, attachment, provider error text or account identifiers.
+        await store.appendDiagnostic('ai-chat-timing', {
+          status: signal?.aborted ? 'cancelled' : result ? 'ok' : 'error',
+          firstTextMs, firstReasoningMs, totalMs: Date.now() - started,
+          contextBytes: Buffer.byteLength(contextText) + Buffer.byteLength(passages),
+          inputBytes: Buffer.byteLength(system) + messages.reduce((n, m) => n + (typeof m?.content === 'string' ? Buffer.byteLength(m.content) : 0), 0),
+          messages: messages.length, sources: evidenceIds?.length ?? 0, hasImage: Boolean(figureImage),
+        }).catch(() => {})
+      }
       signal?.throwIfAborted()
-      text = result.text
       const docId = typeof context.docId === 'string' ? context.docId : ''
       if (docId !== '' && store.getDoc(docId) !== null) {
         const doc = store.getDoc(docId)
@@ -400,7 +463,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
           },
         })
       }
-      emit('done', { type: 'done', value: { text, model: result.model, usage: result.usage ?? null } })
+      emit('done', { type: 'done', value: { text: result.text, model: result.model, usage: result.usage ?? null } })
     },
 
     /** Streaming summary / key point extraction; the client persists the result in `aux`. */
@@ -483,7 +546,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       const src = plainObject(params)
       const result = await ai.reviewParagraphBoundaries({
         title: typeof src.title === 'string' ? src.title : '',
-        boundaries: src.boundaries, force: src.force === true, ref: src.modelRef, signal,
+        boundaries: src.boundaries, force: src.force === true, cacheOnly: src.cacheOnly === true, ref: src.modelRef, signal,
       })
       emit('done', { type: 'done', value: result })
     },
@@ -501,6 +564,7 @@ export function createRpcSurface({ store, ai, zotero, parser, version, openDataD
       const src = plainObject(params)
       const result = await ai.visionLayout({
         signal,
+        cacheOnly: src.cacheOnly === true,
         docId: typeof src.docId === 'string' ? src.docId : undefined,
         title: typeof src.title === 'string' ? src.title : '',
         pages: Array.isArray(src.pages) ? src.pages : [],

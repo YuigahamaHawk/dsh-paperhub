@@ -5,9 +5,24 @@ import { useReader } from './store.jsx'
 import { Spinner, IconRefresh } from './icons.jsx'
 import { clsx } from './util.js'
 import { InlineMathText, InlineTranslation, InlineMathTools } from './inline-math.jsx'
-import { protectInlineMath } from '../shared/inline-math.js'
+import { protectInlineMath, translatedMathSegments } from '../shared/inline-math.js'
+import { alignedListRows, listSegments } from './reading-list.js'
+import { modelFailureMessage } from '../shared/model-failures.js'
 
 const h = React.createElement
+
+function listContent(block, math, translation) {
+  if (!block.listRows) return null
+  const segments = math?.maths ? (translation ? translatedMathSegments(translation,math) : math.segments)
+    : [{type:'text',text:translation ?? block.text}]
+  if (!segments) return null
+  const rows = translation ? alignedListRows(block.listRows,segments.map(s=>s.type==='math'?s.source:s.text).join('')) : block.listRows
+  const items = listSegments(rows, segments)
+  if (!items) return null
+  return h('span',{role:'list',className:'dr-reading-list'},items.map((item,i) =>
+    h('span',{key:rows[i].start,role:'listitem',style:{marginInlineStart:rows[i].depth * 1.35 + 'em'}},
+      h(InlineMathText,{segments:item,sourceAnchors:true}))))
+}
 
 /** Subscribe to one block's translation entry (stable reference from the translation service). */
 function useTranslationEntry(service, blockId) {
@@ -48,7 +63,8 @@ export function ParagraphBlock({ block, className }) {
   const showTranslation = translateEnabled && !replaceOriginal
 
   const inlineHtml = typeof block.html === 'string' && block.html.trim() !== '' ? block.html : null
-  const textNode = mathRecord?.maths ? h(InlineMathText, { segments: mathRecord.segments, sourceAnchors: true }) : block.text ?? ''
+  const textNode = listContent(block,mathRecord) ?? (mathRecord?.maths ? h(InlineMathText, { segments: mathRecord.segments, sourceAnchors: true }) : block.text ?? '')
+  const translatedNode = (translationText && listContent(block,mathRecord,translationText)) || h(InlineTranslation, { text: translationText, record: mathRecord })
 
   let content
   if (block.kind === 'image' && typeof block.image === 'string' && block.image !== '') {
@@ -65,7 +81,7 @@ export function ParagraphBlock({ block, className }) {
         inlineHtml !== null ? h(Tag, { dangerouslySetInnerHTML: { __html: inlineHtml } }) : h(Tag, null, block.text ?? ''),
     )
   } else if (replaceOriginal) {
-    content = h('div', { className: 'dr-block-text dr-block-translation', 'data-annotation-layer':'translation' }, h(InlineTranslation, { text: translationText, record: mathRecord }))
+    content = h('div', { className: 'dr-block-text dr-block-translation', 'data-annotation-layer':'translation' }, translatedNode)
   } else if (block.kind === 'list' && inlineHtml !== null) {
     content = h('div', { className: 'dr-block-list', dangerouslySetInnerHTML: { __html: inlineHtml } })
   } else if (inlineHtml !== null) {
@@ -89,17 +105,18 @@ export function ParagraphBlock({ block, className }) {
     if (entry?.status === 'loading' || (entry === undefined && translate.autoPending?.(blockId) === true)) {
       translationSlot = h('div', { className: 'dr-block-translation is-loading' }, h(Spinner, { size: 12 }), t('reader.translating', 'Translating…'))
     } else if (entry?.status === 'error') {
+      const message = modelFailureMessage({ code: entry.code, message: entry.error }, t) || entry.error || t('common.error', 'Unknown error')
       translationSlot = h(
         'div',
-        { className: 'dr-block-translation is-error', title: entry.error, onClick: () => translate.retry?.(blockId), role: 'button', tabIndex: 0,
+        { className: 'dr-block-translation is-error', title: message, onClick: () => translate.retry?.(blockId), role: 'button', tabIndex: 0,
           onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); translate.retry?.(blockId) } } },
-        `${t('reader.translation.failed', 'Translation failed: {message}', { message: entry.error ?? t('common.error', 'Unknown error') })} · ${t('reader.translation.retry', 'Retry')}`,
+        `${t('reader.translation.failed', 'Translation failed: {message}', { message })} · ${t('reader.translation.retry', 'Retry')}`,
       )
     } else if (translationText !== '') {
       translationSlot = h(
         'div',
         { className: 'dr-block-translation' },
-        h('span',{'data-annotation-layer':'translation'},h(InlineTranslation, { text: translationText, record: mathRecord })),
+        h('span',{'data-annotation-layer':'translation'},translatedNode),
         entry?.cached === true ? h('span', { className: 'dr-tr-cached' }, t('reader.translation.cached', 'cached')) : null,
         h('button', { type: 'button', className: 'dr-tr-retry', title: t('reader.translation.retranslate', 'Retranslate this paragraph'), 'aria-label': t('reader.translation.retranslate', 'Retranslate this paragraph'), onClick: () => translate.retry?.(blockId) }, h(IconRefresh, { size: 12 })),
       )

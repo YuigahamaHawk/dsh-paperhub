@@ -109,6 +109,46 @@ test('rejects a plan that skips over real body text or jumps a failed page', () 
   assert.equal(applyLayoutPlan(base, plan, { inferContinuations: true }).merged, 0)
 })
 
+test('a short final line and a complete sentence can settle a clear page break without a model', () => {
+  const row = (y, w, x = .1) => ({ x, y, w, h:.015 })
+  const left = {id:'a', kind:'paragraph', text:'The measurements are complete.',
+    sourceRects:[row(.83,.76), row(.85,.16), row(.85,.19,.27)]}
+  const right = {id:'b',kind:'paragraph',text:'We now discuss the next experiment.',
+    sourceRects:[row(.12,.74),row(.14,.69)]}
+  const pages = (a,b) => [{n:2,blocks:[a]}, {n:3,blocks:[b]}]
+  const review = (a,b) => paragraphBoundaries(pages(a,b),new Set())
+  assert.deepEqual(review(left,right),[])
+  assert.deepEqual(review({...left,text:'He said “Select option X.”'},right),[])
+  assert.deepEqual(review({...left,text:'测量已经完成。'},{...right,text:'下一组实验开始了。'}),[])
+  for (const a of [
+    {...left,text:'Previous studies by Dr.'}, {...left,text:'The comparison was performed in the U.S.'},
+    {...left,sourceRects:[row(.83,.76),row(.85,.72)]},
+    {...left,sourceRects:[row(.83,.76),row(.85,.16),row(.85,.56,.27)]},
+    {...left,sourceRects:[row(.85,.35)]},
+  ]) assert.equal(review(a,right).length,1)
+  for (const b of [{...right,text:'the rest of the sentence.'},{...right,sourceRects:[row(.1,.33),row(.12,.3)]},
+      {...right,mineruContinuation:{from:'a',to:'b'}}]) assert.equal(review(left,b).length,1)
+  const saved={continuedPages:[2,3]}
+  assert.equal(paragraphBoundaries(pages(left,right),new Set(),undefined,new Map([['a',saved],['b',saved]])).length,1)
+  const open = {...left,text:'One conclusion follows from'}
+  const rest = {...right,text:'these measurements.'}
+  const joined=applyLayoutPlan({pages:pages(open,rest)},null,{inferContinuations:true})
+  assert.equal(joined.content.pages[0].blocks[0].text,'One conclusion follows from these measurements.')
+})
+
+test('an introduction above a code listing does not swallow the prose that follows the example', () => {
+  const lead = {id:'lead',kind:'paragraph',text:'Run this command:',sourceRect:{x:.1,y:.6,w:.32,h:.03}}
+  const box = {id:'cmd',kind:'figure',structure:'listing',sourceRect:{x:.1,y:.65,w:.36,h:.22}}
+  const next = {id:'next',kind:'paragraph',text:'The output indicates a stable connection.'}
+  const flow = (block, prose=next) => applyLayoutPlan({pages:[
+    {n:1,blocks:[lead,block]}, {n:2,blocks:[prose]},
+  ]},null,{inferContinuations:true}).content
+  assert.equal(flow(box).pages[1].blocks[0].id,'next')
+  assert.equal(flow({...box,sourceRect:{...box.sourceRect,x:.55}}).pages[1].blocks.length,0)
+  assert.equal(flow({...box,sourceRect:{...box.sourceRect,y:.82}}).pages[1].blocks.length,0)
+  assert.equal(flow(box,{...next,text:'then check the result.'}).pages[1].blocks.length,0)
+})
+
 test('boundary review follows column order and waits for intervening float pages', () => {
   const paragraph = (id, text, y) => ({ id, kind: 'paragraph', text, sourceRect: { x: .15, y, w: .32, h: .05 } })
   const pages = [

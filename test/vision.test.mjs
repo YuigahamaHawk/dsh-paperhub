@@ -6,6 +6,7 @@ import { ReaderStore } from '../host/store.js'
 import { AiGateway } from '../host/ai.js'
 import { candidatesForPage } from '../client-src/vision-render.js'
 import { mapVisionReferences, buildVisionLayoutInput } from '../host/vision-prompt.js'
+import { decodeVisionReply } from '../host/vision-response.js'
 import { applyVisionLayout } from '../client-src/vision-layout.js'
 
 const results = []
@@ -150,12 +151,118 @@ async function withVisionStream(responses, inspect) {
     const services = { llm, attachments: { saveImage: async () => ({ attachmentId: 'test' }) },
       agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'vision' }) } }
     const gateway = new AiGateway({ ctx: { get: name => services[name] }, store })
-    const run = () => gateway.visionLayout({ pages: [{ n: 1, imageBase64: 'eA==', candidates: [{ id: 'original-1', text: 'One line.' }] }] })
-    await inspect({ run, calls, gateway })
+    const run = (size = 1) => gateway.visionLayout({ pages: [{ n: 1, imageBase64: 'eA==',
+      candidates: Array.from({length:size}, (_, i) => ({id:'original-' + (i + 1), text:'One line.'})) }] })
+    await inspect({ run, calls, gateway, store })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 }
+
+await test('completed single-page envelopes and trailing commas still require full visual validation', async () => {
+  const clean = JSON.stringify({...validWire,warnings:['Literal comma,] inside a string']})
+  for (const text of ['{"pages":[' + clean + ']}',clean.replace('[1]', '[1,]').replace(/}$/,',}')]) {
+    await withVisionStream([{text}],async ({run,calls}) => {
+      const page = (await run()).pages[0]
+      assert.equal(page.error,undefined)
+      assert.deepEqual(page.textBlocks[0].ids,['original-1'])
+      assert.equal(page.warnings[0],'Literal comma,] inside a string')
+      assert.equal((await run()).cachedPages,1)
+      assert.equal(calls.length,1)
+    })
+  }
+  for (const text of ['{"pages":[' + clean,JSON.stringify({pages:[validWire,validWire]}),JSON.stringify([{...validWire,page:2}])]) {
+    await withVisionStream([{text},{text:clean}],async ({run,calls}) => {
+      assert.ok((await run()).pages[0].error)
+      assert.equal((await run()).cachedPages,0)
+      assert.equal(calls.length,2)
+    })
+  }
+})
+
+await test('bare ranges in both wire reference lists are repaired locally without touching quoted contents', async () => {
+  const warning = 'literal "ids":[4-9],] and x=3-4, [10–20]'
+  const text = '{"page":1,"regions":[{"kind":"code","bbox":[0.1,0.2,0.6,0.7],"candidateIds":[4-5,6,]}],' +
+    '"textBlocks":[{"kind":"paragraph","ids":[1 – 2,3,"7-8"]}],"warnings":[' + JSON.stringify(warning) + '],}'
+  await withVisionStream([{text}], async ({run,calls,store}) => {
+    const records = []
+    store.appendDiagnostic = async (type, row) => { if(type === 'ai-vision-attempt') records.push(row) }
+    const first = (await run(8)).pages[0]
+    assert.equal(first.error,undefined)
+    assert.deepEqual(first.regions[0].candidateIds,['original-4','original-5','original-6'])
+    assert.deepEqual(first.textBlocks[0].ids,['original-1','original-2','original-3','original-7','original-8'])
+    assert.deepEqual(first.warnings,[warning])
+    assert.equal(records[0].normalizedRanges,2)
+    assert.equal(records[0].trailingCommas,2)
+    assert.equal(records[0].finish,'stop')
+    assert.equal(JSON.stringify(records).includes('literal'),false)
+    assert.equal((await run(8)).cachedPages,1)
+    assert.equal(calls.length,1)
+  })
+})
+
+await test('malformed bounds, ambiguous owners and partial regions do not enter the layout cache', async () => {
+  const prefix = '{"page":1,"regions":[],"textBlocks":[{"kind":"paragraph","ids":'
+  for (const ids of ['[1-3000000]', '[2-1]', '[1-2]', '[1-3]},{"kind":"paragraph","ids":[2]']) {
+    const text = prefix + ids + '}]}'
+    await withVisionStream([{text},{text},{text:prefix+'[1,2,3]}]}'}], async ({run,calls}) => {
+      const first = (await run(3)).pages[0]
+      assert.equal(first.code,'vision-ownership')
+      assert.equal(calls.length,2)
+      assert.equal((await run(3)).cachedPages,0)
+    })
+  }
+  const mixed = (prefix+'[1-3]}]}').replace('"regions":[]','"regions":[{"kind":"figure","bbox":[0,0,1,0.5]},{"kind":"table","bbox":[0,0,1,2]}]')
+  await withVisionStream([{text:mixed}],async ({run,calls})=>{
+    assert.equal((await run(3)).pages[0].code,'vision-invalid')
+    assert.equal(calls.length,1)
+  })
+  for (const malformed of ['"page":1-2','"bbox":[0,0,1-3,1]','"number":2-4','"warnings":[3-5]']) {
+    assert.throws(()=>decodeVisionReply('{"regions":[],'+malformed+'}',1),{visionIssue:'syntax'})
+  }
+})
+
+await test('a completed malformed layout shares one correction with ownership errors', async () => {
+  const malformed = {text:'{"page":1,"regions":[] "textBlocks":[],"warnings":["discard-me"]}'}
+  const missing = {text:'{"page":1,"textBlocks":[{"ids":[1],"kind":"paragraph"}]}'}
+  for (const first of [malformed, missing]) {
+    await withVisionStream([first,{text:JSON.stringify(validWire)}],async ({run,calls})=>{
+      assert.equal((await run()).pages[0].request.attempts,2)
+      const repair = calls[1].messages.at(-1).content[0].text
+      assert.match(repair,/separate integer IDs/)
+      assert.doesNotMatch(repair,/discard-me|Previous JSON/)
+      assert.equal((await run()).cachedPages,1)
+      assert.equal(calls.length,2)
+    })
+  }
+  for(const [first,second,code] of [[malformed,{text:'{"page":1,"regions":[]}'},'vision-ownership'],
+    [{text:'{"page":1,"regions":[]}'},malformed,'vision-invalid']]) {
+    await withVisionStream([first,second],async ({run,calls})=>{
+      const page = (await run()).pages[0]
+      assert.equal(page.code,code)
+      if (code === 'vision-invalid') assert.equal(page.visionIssue,'syntax')
+      assert.equal(calls.length,2)
+    })
+  }
+})
+
+await test('unstructured, wrong-page or interrupted data never triggers paid format repair', async () => {
+  for(const [text,issue] of [['','empty'],['No answer','non-json'],['{"page":1,"regions":[{}','incomplete'],
+      ['{"page":1,"regions":[]}{}','incomplete'],['{"page":3,"regions":[]}', 'wrong-page'],
+      ['{"page":42,"regions":[] "textBlocks":[]}', 'syntax'],['{"page":1}', 'missing-regions']]) {
+    await withVisionStream([{text}],async ({run,calls})=>{
+      assert.equal((await run()).pages[0].visionIssue,issue)
+      assert.equal(calls.length,1)
+    })
+  }
+  for(const reason of [missingFinish,{kind:'max-tokens'},{kind:'aborted'},{kind:'error',failure:{message:'Network error'}}]) {
+    const text = '{"page":1,"regions":[],"textBlocks":[{"kind":"paragraph","ids":[1-3]}]}'
+    await withVisionStream([{text,reason}],async ({run,calls})=>{
+      assert.ok((await run(3)).pages[0].error)
+      assert.equal(calls.length,1)
+    })
+  }
+})
 
 await test('a complete DSH visual reply without a finish marker validates and caches in one call', async () => {
   for (const ending of [{ reason: missingFinish }, { thrown: missingFinish.failure.message }]) {

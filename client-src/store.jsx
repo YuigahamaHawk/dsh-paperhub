@@ -1,7 +1,7 @@
 // Reader UI state plumbing: the app context, settings defaults, theme variables and the
 // reader-session context that content modules consume.
 import React from 'react'
-import { PAPER_THEMES, clamp } from './util.js'
+import { clamp } from './util.js'
 import { DEFAULT_LIBRE_URL } from '../shared/translation-engines.js'
 
 /** Client mirror of the host's default settings (used before `settings.get` resolves). */
@@ -135,17 +135,9 @@ export function useInterfaceDark(settings) {
   return prefersDark
 }
 
-/** Resolve the effective reading paper palette. */
-export function resolvePaper(settings, interfaceDark) {
-  const requested = settings?.appearance?.paper ?? 'auto'
-  const paper = requested === 'auto' ? (interfaceDark ? 'dark' : 'light') : requested
-  return PAPER_THEMES[paper] ?? PAPER_THEMES.light
-}
-
-/** CSS variables for the reading surface + typography, applied on the reader root. */
-export function readerStyleVars(settings, interfaceDark) {
+/** The workspace root owns paper and typography, including the document tabs. */
+export function readerStyleVars(settings, paper) {
   const appearance = settings?.appearance ?? DEFAULT_SETTINGS.appearance
-  const paper = resolvePaper(settings, interfaceDark)
   const fontFamilies = {
     serif: 'Georgia, "Times New Roman", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif',
     sans: '-apple-system, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif',
@@ -157,6 +149,7 @@ export function readerStyleVars(settings, interfaceDark) {
     '--dr-paper-muted': paper.muted,
     '--dr-paper-border': paper.border,
     '--dr-paper-surface': paper.surface,
+    '--dr-paper-accent': paper.accent,
     '--dr-font-family': fontFamilies[appearance.fontFamily] ?? fontFamilies.serif,
     '--dr-font-size': `${clamp(appearance.fontSize, 13, 32)}px`,
     '--dr-line-height': String(clamp(appearance.lineHeight, 1.2, 2.6)),

@@ -183,7 +183,7 @@ test('retrying a failed MinerU page preserves earlier page blocks even if settin
  assert.equal(result.content.visionLayoutPages,2)
 })
 
-test('retrying caption verification requests only the failed pages and keeps the parser cache enabled',async()=>{
+test('MinerU does not rerun on pending captions unless a fresh parse is requested explicitly',async()=>{
  const {page,parsed}=example()
  const before={...page,vision:{version:VISION_LAYOUT_VERSION,engine:'mineru'},blocks:[{id:'existing',kind:'paragraph',text:'Already arranged.'}]}
  const content={pages:[before,{...page,n:2}],visionLayoutStatus:'partial',visionLayoutModel:'MinerU test',
@@ -191,13 +191,15 @@ test('retrying caption verification requests only the failed pages and keeps the
  const api={rpc:async method=>method==='parser.status'?{engine:'mineru'}:{},
   stream:async(method,params)=>{
    assert.equal(method,'parser.parse')
-   assert.deepEqual(params,{id:'doc',force:false,pageNumbers:[2]})
-   return {middle:{pages:[{...parsed,page_idx:1}]},cached:true}
+   assert.deepEqual(params,{id:'doc',force:true,pageNumbers:[2]})
+   return {middle:{pages:[{...parsed,page_idx:1}]},cached:false}
   }}
- const result=await runVisualLayout({api,doc:{id:'doc'},content,retryFailed:true})
+ const skip=await runVisualLayout({api,doc:{id:'doc'},content,retryFailed:true})
+ assert.equal(skip.content,content)
+ const result=await runVisualLayout({api,doc:{id:'doc'},content,retryFailed:true,refreshFailed:true})
  assert.equal(result.complete,true)
  assert.deepEqual(result.content.pages[0],before)
- assert.equal(result.cachedPages,1)
+ assert.equal(result.cachedPages,0)
 })
 
 test('retrying a whole-document MinerU failure replaces the previous visual layout only after parsing',async()=>{

@@ -2,6 +2,8 @@
 // the translation cache, uploads and diagnostics. All AI output that a re-open would
 // otherwise re-generate is persisted here, keyed by document and content hash.
 import { copyFile, readFile, readdir, rename, stat, mkdir } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, extname, join } from 'node:path'
 import { DEEPSEEK_ACCOUNT_ROUTE } from '../shared/model-ref.js'
 import { DEFAULT_LIBRE_URL, normalizeLibreUrl, TRANSLATION_ENGINES } from '../shared/translation-engines.js'
@@ -235,6 +237,66 @@ function normalizeDocMeta(raw) {
   }
 }
 
+function chatPage(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : undefined
+}
+
+// Never shorten an ID into a different, valid document anchor.
+function chatId(value) {
+  return typeof value === 'string' && value.length <= 512 && value.trim() ? value : undefined
+}
+
+export function isChatCitationId(value) {
+  return typeof value === 'string' && /^S[1-9]\d{0,3}$/.test(value)
+}
+
+function normalizeChatCitations(items) {
+  if (!Array.isArray(items)) return []
+  let remaining = 48000
+  const seen = new Set(), citations = []
+  for (const item of items.slice(0, 24)) {
+    const { id, blockId, page, section, text } = plainObject(item)
+    if (!isChatCitationId(id) || seen.has(id) || !chatId(blockId) || typeof text !== 'string' || !text.trim()) continue
+    const excerpt = truncateBytes(text, remaining)
+    if (!excerpt) break
+    remaining -= byteLength(excerpt)
+    seen.add(id)
+    citations.push({
+      id, blockId, page: chatPage(page),
+      section: typeof section === 'string' ? truncateBytes(section, 1000) : undefined,
+      text: excerpt,
+    })
+  }
+  return citations
+}
+
+function normalizeChatMessage(raw) {
+  const m = plainObject(raw)
+  const message = {
+    id: chatId(m.id) ?? newId(10),
+    role: m.role === 'assistant' ? 'assistant' : 'user',
+    content: truncateBytes(typeof m.content === 'string' ? m.content : '', 200000),
+    createdAt: typeof m.createdAt === 'number' ? m.createdAt : nowMs(),
+    quote: typeof m.quote === 'string' ? truncateBytes(m.quote, 4000) : undefined,
+    model: typeof m.model === 'string' ? truncateBytes(m.model, 1000) : undefined,
+  }
+  if (['chat', 'summary', 'translate'].includes(m.task)) message.task = m.task
+  if (['doc', 'section'].includes(m.scope)) message.scope = m.scope
+  if (chatId(m.anchorId)) message.anchorId = m.anchorId
+  if (Array.isArray(m.citations)) message.citations = normalizeChatCitations(m.citations)
+  const source = plainObject(m.source)
+  if (['text', 'selection', 'media', 'point'].includes(source.kind)) {
+    // Persist the source anchor, never inline attachments or model credentials.
+    message.source = {
+      kind: source.kind, id: chatId(source.id), page: chatPage(source.page), blockId: chatId(source.blockId),
+      title: typeof source.title === 'string' ? truncateBytes(source.title, 1000) : undefined,
+      text: typeof source.text === 'string' ? truncateBytes(source.text, 48000) : undefined,
+      mediaKind: ['figure', 'table', 'image', 'box'].includes(source.mediaKind) ? source.mediaKind : undefined,
+    }
+  }
+  return message
+}
+
 function normalizeAnnotation(raw, docId) {
   const src = plainObject(raw)
   if (typeof src.id !== 'string' || src.id === '') return null
@@ -247,6 +309,11 @@ function normalizeAnnotation(raw, docId) {
     const end = clampNumber(target.end, start, 10_000_000, start)
     if (end > start) normalizedTarget = { kind: 'reflow', blockId: target.blockId.slice(0, 200), start, end,
       ...(target.layer==='translation'?{layer:'translation',lang:typeof target.lang==='string'?target.lang.slice(0,30):''}:{}),
+    }
+  } else if (target.kind === 'chat' && chatId(target.messageId)) {
+    normalizedTarget = {
+      kind: 'chat', messageId: target.messageId, blockId: chatId(target.blockId), page: chatPage(target.page),
+      excerpt: typeof target.excerpt === 'string' ? Array.from(target.excerpt.slice(0, 600)).slice(0, 300).join('') : undefined,
     }
   } else if (target.kind === 'pdf' && typeof target.page === 'number' && Array.isArray(target.rects)) {
     const rects = target.rects
@@ -270,7 +337,7 @@ function normalizeAnnotation(raw, docId) {
     docId,
     color,
     text: truncateBytes(typeof src.text === 'string' ? src.text : '', 20000),
-    note: truncateBytes(typeof src.note === 'string' ? src.note : '', 20000),
+    note: truncateBytes(typeof src.note === 'string' ? src.note : '', target.kind === 'chat' ? 100000 : 20000),
     createdAt: clampNumber(src.createdAt, 0, Number.MAX_SAFE_INTEGER, ts),
     updatedAt: clampNumber(src.updatedAt, 0, Number.MAX_SAFE_INTEGER, ts),
     target: normalizedTarget,
@@ -294,6 +361,7 @@ function normalizeFolder(raw) {
 
 /** The reader's persistent state. One instance per host plugin activation. */
 export class ReaderStore {
+  #pdfDigests = new Map()
   constructor(dataDir) {
     this.usesDefaultDataDir = dataDir === undefined
     this.dataDir = this.usesDefaultDataDir ? readerDataDir() : dataDir
@@ -586,6 +654,7 @@ export class ReaderStore {
 
   removeDoc(id) {
     return this.withDocument(id, async () => {
+      this.#pdfDigests.delete(id)
       this.library.docs.splice(this.library.docs.findIndex(doc => doc.id === id), 1)
       await this.persistLibrary()
       await removeTree(this.paths.docDir(id))
@@ -598,6 +667,30 @@ export class ReaderStore {
     if (doc === null) return null
     const path = this.paths.original(id, doc.format)
     return path
+  }
+
+  // Parallel pages share the original PDF's digest until the file changes.
+  async pdfDigest(id) {
+    if (!id || this.getDoc(id)?.format !== 'pdf') return null
+    const file = this.originalPath(id)
+    const stamp = async () => {
+      const { dev, ino, size, ctimeNs, mtimeNs } = await stat(file, { bigint: true })
+      return [dev, ino, size, ctimeNs, mtimeNs].join(':')
+    }
+    const before = await stamp()
+    const previous = this.#pdfDigests.get(id)
+    if (previous?.key === before) return previous.digest
+    const digest = (async () => {
+      const hash = createHash('sha256')
+      for await (const bytes of createReadStream(file)) hash.update(bytes)
+      if (before !== await stamp()) throw new ReaderError('layout-conflict', 'PDF changed while computing its layout identity')
+      return hash.digest('hex')
+    })()
+    this.#pdfDigests.set(id, { key: before, digest })
+    try { return await digest } catch (error) {
+      if (this.#pdfDigests.get(id)?.digest === digest) this.#pdfDigests.delete(id)
+      throw error
+    }
   }
 
   withDocument(id, operation) {
@@ -617,9 +710,25 @@ export class ReaderStore {
     return {content: await materializeLayout(dir, raw, index), revision: layoutRevision(contentRevision(raw), index)}
   }
 
-  getContentSnapshot(id) {
-    return serializePath(this.paths.docDir(id), () => this.getDoc(id)
-      ? this.readCurrentSnapshot(id) : {content: null, revision: null})
+  getContentSnapshot(id, ifRevision) {
+    return serializePath(this.paths.docDir(id), async () => {
+      if (!this.getDoc(id)) return {content: null, revision: null}
+      // A saved page can change the logical document without changing content.json
+      // or the library metadata. Check both inside the same queue as page writes.
+      if (ifRevision) {
+        const [base, index] = await Promise.all([
+          readContentRevision(this.paths.content(id)), readLayoutIndex(this.paths.layoutProgress(id)),
+        ])
+        if (base && layoutRevision(base, index) === ifRevision) return {unchanged: true, revision: ifRevision}
+      }
+      const snapshot = await this.readCurrentSnapshot(id)
+      // Only complete base snapshots have a known size. Don't pin an in-progress
+      // layout (its additional page files are not included in that size).
+      if (typeof ifRevision === 'string' && snapshot.content && typeof snapshot.revision === 'string' && !snapshot.revision.startsWith('layout-')) {
+        snapshot.contentBytes = (await stat(this.paths.content(id))).size
+      }
+      return snapshot
+    })
   }
 
   getContent(id) {
@@ -784,22 +893,14 @@ export class ReaderStore {
       if (this.getDoc(id) === null) throw new Error(`document ${id} not found`)
       const aux = await this.getAux(id)
       const src = plainObject(typeof patch === 'function' ? patch(aux) : patch)
+      // A summary produced by an older client carries no matching citation table.
+      if ('summary' in src && src.summary !== aux.summary && !('summaryCitations' in src)) delete aux.summaryCitations
       for (const [key, value] of Object.entries(src)) {
-        if (!['summary', 'keypoints', 'chat', 'glossary', 'translationStats', 'lastModel'].includes(key)) continue
+        if (!['summary', 'summaryCitations', 'keypoints', 'chat', 'glossary', 'translationStats', 'lastModel'].includes(key)) continue
         if (key === 'chat') {
-          if (Array.isArray(value)) {
-            aux.chat = value.slice(-400).map(msg => {
-              const m = plainObject(msg)
-              return {
-                id: typeof m.id === 'string' ? m.id : newId(10),
-                role: m.role === 'assistant' ? 'assistant' : 'user',
-                content: truncateBytes(typeof m.content === 'string' ? m.content : '', 200000),
-                createdAt: typeof m.createdAt === 'number' ? m.createdAt : nowMs(),
-                quote: typeof m.quote === 'string' ? truncateBytes(m.quote, 4000) : undefined,
-                model: typeof m.model === 'string' ? m.model : undefined,
-              }
-            })
-          }
+          if (Array.isArray(value)) aux.chat = value.slice(-400).map(normalizeChatMessage)
+        } else if (key === 'summaryCitations') {
+          aux.summaryCitations = normalizeChatCitations(value)
         } else {
           aux[key] = value
         }

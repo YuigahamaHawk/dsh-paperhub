@@ -3,6 +3,7 @@ import {useApp,useReader} from './store.jsx'
 import {Button, Modal} from './ui.jsx'
 import {IconBook, IconChat, IconSpark} from './icons.jsx'
 import {STUDY_CATEGORIES,validStudyEvidence} from '../shared/study-map.js'
+import {chatSourceParts} from '../shared/chat-context.js'
 
 export function StudyMapPanel(){
   const {t}=useApp(),reader=useReader(),map=reader.aux?.keypoints
@@ -10,6 +11,9 @@ export function StudyMapPanel(){
   const mindTrigger=React.useRef(null)
   const structured=map?.version===1&&Array.isArray(map.groups)
   const blocks=reader.blocks??(reader.content?.pages??[]).flatMap(page=>page.blocks??[]),byId=new Map(blocks.map(block=>[block.id,block]))
+  for (const block of blocks) if (block.sourceRanges) {
+    for (const part of chatSourceParts(block)) if (!byId.has(part.id)) byId.set(part.id,part)
+  }
   const labels={background:t('study.background','Research background'),objective:t('study.objective','Research objectives'),method:t('study.method','Core content'),results:t('study.results','Experimental results'),limitations:t('study.limitations','Limitations & scope')}
   const groups=structured ? STUDY_CATEGORIES.map(id=>({
     id,

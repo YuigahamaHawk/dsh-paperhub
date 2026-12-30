@@ -6,22 +6,27 @@ import React from 'react'
 import {MediaPanel, MediaPreview} from './media-browser.jsx'
 import {createMediaImages} from './media-images.js'
 import {buildMediaIndex, tableReadingOrder} from '../shared/media-index.js'
+import {readingAnnotations, readingContent} from './reading-flow.js'
 import {indexDocumentSearch, SEARCH_PAGE_SIZE} from '../shared/document-search.js'
-import { useApp, useReader, readerStyleVars, useInterfaceDark, ReaderContext } from './store.jsx'
+import { useApp, useReader, useInterfaceDark, ReaderContext } from './store.jsx'
 import { EpubContent } from './content-epub.jsx'
 import { PdfView } from './pdf-view.jsx'
+import { changesReadingGeometry, snapshotReadingPosition, restoreReadingPosition } from './reflow-position.js'
 import { createTranslationService, TranslateBar } from './translate.jsx'
 import { translationEngineScope } from '../shared/translation-engines.js'
 import { outlineLevels, readingOutline } from './toc.js'
+import { sectionLookup } from './reflow-batches.js'
 import { savedPdfTitleCandidate } from './pdf-title.js'
 import { AiPanel } from './ai-panel.jsx'
+import { citationTarget, savedSummary } from './chat-evidence.js'
 import { HighlightLayer, SelectionToolbar } from './annotations.jsx'
 import { AnnotationsPanel } from './annotations-panel.jsx'
 import { Markdown } from './markdown.jsx'
 import { useInlineMath, inlineTranslationBlocks } from './inline-math.jsx'
-import { hasFailedVisualLayout } from './layout-pipeline.js'
+import { hasFailedVisualLayout, layoutRetryPlan } from './layout-pipeline.js'
 import { LayoutStatus } from './layout-status.jsx'
-import { sourceOffset, collectSourceSegments, searchHitRange, resolveReadingAnchor, PDF_READING_LINE, visiblePdfPoint, pdfPointScrollTop, reflowBlockAtPdfPoint } from './source-anchors.js'
+import { isModelPaused, modelFailureMessage } from '../shared/model-failures.js'
+import { sourceOffset, collectSourceSegments, searchHitRange, resolveReadingAnchor, PDF_READING_LINE, visiblePdfPoint, pdfPointScrollTop, reflowBlockAtPdfPoint, originalPointInBlock } from './source-anchors.js'
 import { applyStructureRefinement } from './refine.js'
 import {
   Button,
@@ -29,6 +34,7 @@ import {
   Input,
   Popover,
   MenuItem,
+  Modal,
   SegmentedControl,
   Slider,
   Tabs,
@@ -68,8 +74,23 @@ const h = React.createElement
 
 const MAX_CONTEXT_CHARS = 48000
 
+// Layout effects run after the paper CSS variables have already changed.
+// Snapshot only the affected render and restore before paint. A later scroll
+// or navigation is never held in place by a timer or resize observer.
+class ReflowPosition extends React.Component {
+  getSnapshotBeforeUpdate(previous) {
+    return changesReadingGeometry(previous, this.props) ? snapshotReadingPosition(this.props.root.current, this.heldPoint) : null
+  }
+  componentDidUpdate(previous, state, point) {
+    if (point || previous.docId !== this.props.docId) this.heldPoint = point
+    restoreReadingPosition(this.props.root.current, point)
+  }
+  render() { return null }
+}
+
 /** Reader view. */
-export function ReaderShell({ doc, content, annotations, aux, loading, onExtract, addAnnotation, updateAnnotation, removeAnnotation, session }) {
+export function ReaderShell({ doc, content: savedContent, annotations: savedAnnotations, aux, loading, onExtract, addAnnotation, updateAnnotation, removeAnnotation, session }) {
+  const content = React.useMemo(() => readingContent(savedContent), [savedContent])
   const { api, t, state, actions, diag } = useApp()
   const titleCandidate = React.useMemo(() => savedPdfTitleCandidate(doc,content), [doc?.id,doc?.format,doc?.source,doc?.titleEdited,doc?.title,content])
   const settings = state.settings
@@ -121,8 +142,12 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const [searching, setSearching] = React.useState(false)
   const [appearOpen, setAppearOpen] = React.useState(false)
   const [exportOpen, setExportOpen] = React.useState(false)
+  const [rebuild, setRebuild] = React.useState(null)
+  const retryPlan = React.useMemo(() => hasFailedVisualLayout(content) ? layoutRetryPlan(content) : null, [content])
   const [mediaPreview,setMediaPreview]=React.useState(null)
   const [askSource, setAskSource] = React.useState(session?.ui.askSource ?? null)
+  const [sourceView, setSourceView] = React.useState(false)
+  const compact = viewportWidth <= 900
   const [askRequest, setAskRequest] = React.useState(null)
   const [pageRequest, setPageRequest] = React.useState(null)
   const [reflowRequest,setReflowRequest]=React.useState(null)
@@ -135,8 +160,9 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const [summaryGenerating, setSummaryGenerating] = React.useState(false)
   const [summaryError, setSummaryError] = React.useState(null)
   const summaryController=React.useRef(null)
+  const summaryPaused=React.useRef(false)
   const cancelSummary=React.useCallback(()=>summaryController.current?.abort(),[])
-  React.useEffect(()=>()=>{summaryController.current?.abort();summaryController.current=null},[doc?.id])
+  React.useEffect(()=>()=>{summaryController.current?.abort();summaryController.current=null;summaryPaused.current=false},[doc?.id])
   const [aiReflowRunning, setAiReflowRunning] = React.useState(false)
   const [aiReflowProgress, setAiReflowProgress] = React.useState(null)
   const [percent, setPercent] = React.useState(session?.ui.percent ?? doc?.progress?.percent ?? 0)
@@ -160,8 +186,6 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   const layoutNotifyQueued = React.useRef(false)
   const visibilityObserver = React.useRef(null)
 
-  const interfaceStyle = React.useMemo(() => readerStyleVars(settings, interfaceDark), [settings, interfaceDark])
-
   const blocks = React.useMemo(() => {
     if (content === null || content === undefined) return []
     if (content.kind === 'epub' && Array.isArray(content.blocks)) return content.blocks
@@ -169,6 +193,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     return []
   }, [content])
 
+  const annotations = React.useMemo(() => readingAnnotations(savedAnnotations ?? [],blocks), [savedAnnotations,blocks])
   const bookmarkTargets = React.useRef(new WeakMap())
   const toc = React.useMemo(() => readingOutline(content, bookmarkTargets.current), [content])
   const media = React.useMemo(()=>buildMediaIndex(blocks),[blocks])
@@ -180,6 +205,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     for (const entry of toc) if (typeof entry?.blockId === 'string' && entry.blockId !== '') list.push(entry)
     return list
   }, [toc])
+  const sectionForBlock = React.useMemo(() => sectionLookup(blocks, chapters), [blocks, chapters])
 
   // ----- block registry / layout notifications --------------------------------------
   const notifyLayoutSoon = React.useCallback(() => {
@@ -456,10 +482,34 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     root.scrollBy({ top: direction * root.clientHeight * 0.85, behavior: 'smooth' })
   }, [])
 
+  const openCitation = React.useCallback((citation) => {
+    const block = citationTarget(blocks, citation)
+    if (block) {
+      if (compact) setSourceView(true)
+      jumpTo({ blockId: block.id })
+      return true
+    }
+    if (doc?.format === 'pdf' && Number.isInteger(citation.page) && citation.page > 0 && citation.page <= content?.pageCount) {
+      if (compact) setSourceView(true)
+      jumpTo({ page: citation.page })
+      actions.toast(t('ai.sourcePage', 'The passage has changed. Showing the original PDF page.'))
+      return true
+    }
+    actions.toast(t('ai.staleSource', 'The source has changed. Ask again to update the reference.'), 'error')
+    return false
+  }, [blocks, doc?.format, compact, content?.pageCount, jumpTo, actions.toast, t])
+
+  React.useEffect(() => { setSourceView(false) }, [compact, leftOpen, aiOpen, askRequest, leftTab])
+
   const focusAnn = React.useCallback(
     (id) => {
       const annotation = annotations.find((entry) => entry.id === id)
       if (annotation === undefined) return
+      if (annotation.target?.kind === 'chat') {
+        setActiveAnnId(null)
+        if (annotation.target.blockId) openCitation(annotation.target)
+        return
+      }
       setActiveAnnId(id)
       if (annotation.target?.kind === 'pdf') {
         setMode('original')
@@ -468,7 +518,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         jumpTo({blockId:annotation.target.blockId})
       }
     },
-    [annotations, jumpTo],
+    [annotations, jumpTo, openCitation],
   )
 
   React.useEffect(() => {
@@ -661,6 +711,11 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       setSummaryError(null)
       let text = ''
       try {
+        if (summaryPaused.current) {
+          await api.rpc('ai.resumeProvider', { task: 'chat' })
+          if (controller.signal.aborted) return ''
+          summaryPaused.current = false
+        }
         if(scope==='studyMap'){
           const value=await api.stream('ai.studyMap',{docId:doc.id,language:settings.ai.targetLang,force:true},{},controller.signal)
           if(controller.signal.aborted)return ''
@@ -678,18 +733,20 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
             },
             onDone: (value) => {
               if (typeof value?.text === 'string' && text.trim() === '') text = value.text
-              if(!controller.signal.aborted)actions.saveDocAux({summary:text},doc.id)
+              if(!controller.signal.aborted)actions.saveDocAux({summary:text,summaryCitations:[]},doc.id)
             },
             onError: (error) => {
-              if(!controller.signal.aborted)setSummaryError(error.message)
+              if(!controller.signal.aborted)setSummaryError(modelFailureMessage(error,t) || error.message)
             },
           },controller.signal,
         )
         return text
       } catch (error) {
         if(controller.signal.aborted)return ''
-        setSummaryError(error.message)
-        actions.toast(t('ai.error', 'The model call failed: {message}', { message: error.message }), 'error')
+        summaryPaused.current = isModelPaused(error)
+        const message = modelFailureMessage(error,t) || error.message
+        setSummaryError(message)
+        actions.toast(t('ai.error', 'The model call failed: {message}', { message }), 'error')
         return ''
       } finally {
         if(summaryController.current===controller){summaryController.current=null;setSummaryGenerating(false)}
@@ -706,7 +763,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
    */
   const runAiReflow = React.useCallback(async () => {
     if (doc === null || doc === undefined || doc.format !== 'pdf' || content === null || content === undefined || aiReflowRunning) return
-    const pages = Array.isArray(content.pages) ? content.pages : []
+    const pages = Array.isArray(savedContent.pages) ? savedContent.pages : []
     const payload = pages
       .map((page) => ({
         n: Number(page.n) || 0,
@@ -743,7 +800,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
               // Show the refined structure while later pages are still being classified.
               if (Date.now() - lastPreviewAt > 450) {
                 lastPreviewAt = Date.now()
-                const preview = applyStructureRefinement(content, { pages: collected })
+                const preview = applyStructureRefinement(savedContent, { pages: collected })
                 if (preview.changed > 0) {
                   actions.replaceContent?.(preview.content)
                   window.setTimeout(restoreScroll, 0)
@@ -758,8 +815,8 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         },
       )
       if (result === null || !Array.isArray(result.pages)) throw new Error('empty refinement result')
-      const refined = applyStructureRefinement(content, result)
-      if (refined.content === content) throw new Error('empty refinement result')
+      const refined = applyStructureRefinement(savedContent, result)
+      if (refined.content === savedContent) throw new Error('empty refinement result')
       const nextContent = refined.content
       await api.rpc('content.save', { id: doc.id, content: nextContent })
       actions.replaceContent?.(nextContent)
@@ -789,7 +846,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       setAiReflowRunning(false)
       setAiReflowProgress(null)
     }
-  }, [actions, aiReflowRunning, api, content, diag, doc, t])
+  }, [actions, aiReflowRunning, api, content, savedContent, diag, doc, t])
 
   /**
    * Drag a vertical splitter: left panel grows with the pointer, the AI panel grows the other way.
@@ -857,22 +914,11 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         const root = scrollRootRef.current
         if (root === null || !restored) return
         const max = root.scrollHeight - root.clientHeight
-        const rootTop=root.getBoundingClientRect().top
         const nextPercent = max > 0 ? Math.min(1, Math.max(0, root.scrollTop / max)) : 0
         setPercent(nextPercent)
-        // active section: last chapter whose block top is above the viewport threshold
-        let currentSection = null
-        let currentBlock = null
-        for (const entry of chapters) {
-          const element = blockEls.current.get(entry.blockId)
-          if (element === undefined) continue
-          if (element.getBoundingClientRect().top-rootTop <= 140) {
-            currentSection = entry
-            currentBlock = entry.blockId
-          } else break
-        }
         const position = mode === 'reflow' ? reflowPosition(root) : null
-        currentBlock = position?.locator ?? currentBlock
+        const currentBlock = position?.locator ?? null
+        const currentSection = sectionForBlock(currentBlock)
         if (currentSection !== lastSectionRef.current) {
           lastSectionRef.current = currentSection
           setActiveSection(currentSection)
@@ -885,7 +931,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         }
         actions.saveProgress?.(doc?.id,nextPercent, currentBlock ?? undefined, label)
       }, 160),
-    [actions, chapters, content?.pageCount, doc?.id, doc?.format, mode, reflowPosition, restored, session, t],
+    [actions, sectionForBlock, content?.pageCount, doc?.id, doc?.format, mode, reflowPosition, restored, session, t],
   )
 
   React.useEffect(() => {
@@ -931,14 +977,12 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     if (next === 'original') {
       const { locator, blockOffset } = reflowPosition(root, PDF_READING_LINE + 1)
       const block = blocks.find(item => item.id === locator) ?? blocks[0]
-      const rect = block?.sourceRect ?? block?.rect
       const element = block && blockEls.current.get(block.id)
       const height = element?.getBoundingClientRect().height
       const fraction = height > 0 ? clamp((PDF_READING_LINE + blockOffset) / height, 0, 1) : 0
       setReflowRequest(null)
       setPageRequest(block?.page ? {
-        page: block.page,
-        y: Number.isFinite(rect?.y) ? clamp(rect.y + fraction * (rect.h ?? 0), 0, 1) : 0,
+        ...originalPointInBlock(content?.pages, block, fraction, reflowRequest?.hit),
         returnAnchor: { blockId: block.id, offset: element ? element.getBoundingClientRect().top - root.getBoundingClientRect().top : PDF_READING_LINE },
       } : null)
     } else {
@@ -1023,6 +1067,14 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       progress: percent,
       activeBlockId,
       activeSection,
+      chatAnchor() {
+        const root = scrollRootRef.current
+        if (mode === 'original' && root) {
+          const point = visiblePdfPoint(root)
+          return reflowBlockAtPdfPoint(content?.pages, point?.page ?? pageRequest?.page, point?.y ?? 0)
+        }
+        return activeBlockId ?? session?.ui.locator ?? activeSection?.blockId ?? blocks[0]?.id
+      },
       summaryGenerating,
       cancelSummary,
       summaryError,
@@ -1048,11 +1100,16 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       askRequest,
       clearAskRequest,
       jumpTo,
+      openCitation,
       scrollToBlock,
       moveBy,
       pageRequest,
       reflowRequest,
+      onBatchesMounted: onScroll,
       requestPage: (page) => setPageRequest({ page, nonce: Date.now() }),
+      retryPages: state.layoutProgress || inlineMath.batch ? [] : retryPlan?.singlePages,
+      reviewPages: new Set(retryPlan?.review.map(error => error.page)),
+      retryPage: page => setRebuild({scope:page, docId:doc.id, content}),
       registerBlockEl,
       getBlockEl,
       onLayoutChange,
@@ -1073,6 +1130,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     }),
     [
       activeAnnId,
+      retryPlan, !!state.layoutProgress, !!inlineMath.batch,
       noteRequest,
       activeBlockId,
       activeSection,
@@ -1097,11 +1155,13 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
       cancelSummary,
       getBlockEl,
       handleExternalSelect,
+      openCitation,
       jumpTo,
       layoutVersion,
       mode,
       moveBy,
       onLayoutChange,
+      onScroll,
       openAi,
       pageRequest,
       reflowRequest,
@@ -1132,7 +1192,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
   )
 
   const paperQuick = [
-    { id: 'auto', label: t('reader.theme.system', 'Auto'), bg: interfaceDark ? PAPER_THEMES.dark.bg : PAPER_THEMES.light.bg },
+    { id: 'auto', label: t('reader.paper.auto', 'Auto'), bg: interfaceDark ? PAPER_THEMES.dark.bg : PAPER_THEMES.light.bg },
     { id: 'light', label: t('reader.paper.light', 'Paper'), bg: PAPER_THEMES.light.bg },
     { id: 'sepia', label: t('reader.paper.sepia', 'Sepia'), bg: PAPER_THEMES.sepia.bg },
     { id: 'green', label: t('reader.paper.green', 'Green'), bg: PAPER_THEMES.green.bg },
@@ -1167,7 +1227,39 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     actions.patchSettings({ appearance: { pageWidth: preset.width, wideMode: preset.wide } })
   }
   const activeAnnotation = activeAnnId === null ? null : annotations.find((entry) => entry.id === activeAnnId) ?? null
-  const canRetryLayout = doc?.format === 'pdf' && !state.layoutProgress && hasFailedVisualLayout(content)
+  const canRetryLayout = doc?.format === 'pdf' && !state.layoutProgress && retryPlan &&
+    (retryPlan.pending.length > 0 || retryPlan.failures.length > 0)
+  const closeRebuild = () => setRebuild(null)
+  const askRebuild = scope => {
+    setExportOpen(false)
+    setRebuild({ scope, docId: doc.id, content })
+  }
+  const rebuildDialog = () => {
+    if (!rebuild || rebuild.docId !== doc?.id || rebuild.content !== content || state.layoutProgress) return null
+    const all = rebuild.scope === 'all'
+    const single = retryPlan?.singlePages.includes(rebuild.scope)
+    if (!all && !single && !retryPlan?.canRefresh) return null
+    const count = all ? content.pages.length : single ? 1 : retryPlan.refresh.length
+    const local = !all && (content.parser?.engine === 'mineru' || /^MinerU\b/i.test(content.visionLayoutModel ?? ''))
+    const message = single
+      ? t('reader.layout.confirmPage','Retry page {page} only. The model may charge for the page and adjacent paragraph checks.',{page:rebuild.scope})
+      : all
+      ? t('reader.layout.rebuildAll', 'Bypass the cache and process all {count} pages, including completed pages and those awaiting review. Online models may charge again.', { count })
+      : local ? t('reader.layout.rebuildLocal', 'Run local MinerU again on the selected {count} pages.', { count })
+      : retryPlan.review.length ? t('reader.layout.rebuildReview', 'Bypass the cache and reprocess only the {count} pages awaiting review. This may incur charges. Other pages are unchanged.', { count })
+      : t('reader.layout.rebuildChecks', 'Bypass the cache and reprocess {count} pages that failed validation. This may incur charges.', { count })
+    return h(Modal, {
+      open: true, width: 440, onClose: closeRebuild, title: t('reader.layout.rebuildTitle', 'Confirm layout rebuild'),
+      footer: h(React.Fragment, null,
+        h(Button, { autoFocus: true, onClick: closeRebuild }, t('common.cancel', 'Cancel')),
+        h(Button, { variant: 'primary', disabled: !!inlineMath.batch, onClick: () => {
+          closeRebuild()
+          if (all) actions.rerunVisionLayout?.()
+          else if (single) actions.retryVisionLayout(false,rebuild.scope)
+          else actions.retryVisionLayout(true)
+        } }, t('reader.layout.rebuildConfirm', 'Reprocess pages'))),
+    }, message)
+  }
   const runInlineBatch = async () => {
     setExportOpen(false)
     if (inlineMath.batch) {
@@ -1188,7 +1280,7 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
     { value: readerValue },
     h(
       'div',
-      { className: 'dr-reader', style: interfaceStyle, ref: readerFrameRef },
+      { className: 'dr-reader', ref: readerFrameRef },
       // ----- top bar -----------------------------------------------------------------
       h(
         'div',
@@ -1259,7 +1351,9 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
                       key: paper.id,
                       type: 'button',
                       className: clsx('dr-swatch', appearance.paper === paper.id && 'is-active'),
-                      style: { background: paper.bg, color: paper.id === 'dark' ? '#eee' : '#333', width: 46 },
+                      style: { background: paper.bg, color: paper.bg === PAPER_THEMES.dark.bg ? '#eee' : '#333', width: 46 },
+                      'aria-label': paper.label,
+                      'aria-pressed': appearance.paper === paper.id,
                       onClick: () => actions.patchSettings({ appearance: { paper: paper.id } }),
                       title: paper.label,
                     },
@@ -1298,16 +1392,6 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
                 onChange: (value) => actions.patchSettings({ appearance: { lineHeight: value } }),
               }),
               h('div', { style: { height: 8 } }),
-              h(Slider, {
-                label: t('reader.pageWidth', 'Page width'),
-                display: `${appearance.pageWidth}px`,
-                min: 520,
-                max: 1600,
-                step: 20,
-                value: appearance.pageWidth,
-                onChange: (value) => actions.patchSettings({ appearance: { pageWidth: value } }),
-              }),
-              h('div', { style: { height: 8 } }),
               h(Button, { size: 'sm', variant: 'ghost', icon: h(IconMore, { size: 13 }), onClick: () => { setAppearOpen(false); actions.openSettings('appearance') } }, t('settings.section.appearance', 'Appearance')),
             ),
           ),
@@ -1331,7 +1415,14 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
               'div',
               { style: { width: 230 } },
               h(MenuItem, { icon: h(IconDownload, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('notes') } }, t('reader.export.notes', 'Export reading notes (.md)')),
-              h(MenuItem, { icon: h(IconSpark, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('summary') } }, t('reader.export.summary', 'Export AI summary (.md)')),
+              h(MenuItem, { icon: h(IconSpark, { size: 14 }), onClick: () => {
+                setExportOpen(false)
+                if (!savedSummary(aux)) openAi()
+                actions.exportDoc('summary')
+              } }, t('reader.export.summary', 'Export AI summary (.md)'),
+              h('small', { style: { display: 'block', whiteSpace: 'normal', color: 'var(--dsw-alias-label-secondary)' } },
+                savedSummary(aux) ? t('reader.export.summaryOnly', 'Document summary only, excluding chat')
+                  : t('reader.export.summaryFirst', 'No summary yet · Open AI assistant'))),
               h(MenuItem, { icon: h(IconBook, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('text', { translate, inlineEntries: inlineMath.entries }) } }, t('reader.export.text', 'Export document text (.md)')),
               h(MenuItem, { icon: h(IconDownload, { size: 14 }), onClick: () => { setExportOpen(false); actions.exportDoc('original') } }, t('reader.export.original', 'Download original file')),
               titleCandidate && h(MenuItem, { icon:h(IconBook,{size:14}), onClick:async () => {
@@ -1340,13 +1431,14 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
               } }, h('span',{style:{minWidth:0},title:titleCandidate},t('reader.adoptTitle','Use printed title'),
                 h('small',{style:{display:'block',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},titleCandidate))),
               doc?.format === 'pdf'
-                ? h(MenuItem, { icon: h(IconSpark, { size: 14 }), disabled: !!inlineMath.batch, onClick: () => { setExportOpen(false); actions.rerunVisionLayout?.() } }, t('reader.visualRun', 'Rebuild AI visual layout (bypass layout cache)'))
+                ? h(MenuItem, { icon: h(IconSpark, { size: 14 }), disabled: !!inlineMath.batch || !!state.layoutProgress, onClick: () => askRebuild('all') }, t('reader.visualRun', 'Rebuild entire document…'))
                 : null,
               doc?.format === 'pdf'
                 ? h(MenuItem, { icon: h(IconSpark, { size: 14 }), disabled: !inlineMath.batch && (!inlineMath.ready || inlineMath.busy > 0 || !!state.layoutProgress), onClick: runInlineBatch }, inlineMath.batch ? t('inline.batchCancel', 'Stop inline typesetting') : t('inline.batchAction', 'Refine inline math in document'))
                 : null,
               canRetryLayout
-                ? h(MenuItem, { icon: h(IconRefresh, { size: 14 }), disabled: !!inlineMath.batch, onClick: () => { setExportOpen(false); actions.retryVisionLayout?.() } }, t('reader.visualRetry', 'Retry layout'))
+                ? h(MenuItem, { icon: h(IconRefresh, { size: 14 }), disabled: !!inlineMath.batch, onClick: () => { setExportOpen(false); actions.retryVisionLayout?.() } },
+                  retryPlan.pending.length ? t('reader.visualRetryPages', 'Retry layout ({count} pages)', {count:retryPlan.pending.length}) : t('reader.visualRetry', 'Retry layout'))
                 : null,
             ),
           ),
@@ -1355,12 +1447,18 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
         h(IconButton, { icon: h(IconPanelRight, { size: 17 }), label: t('reader.aiPanel', 'Toggle AI assistant'), active: aiOpen, onClick: toggleAiPanel }),
       ),
       mediaPreview ? h(MediaPreview,{key:mediaPreview.blockId,request:mediaPreview,onClose:()=>setMediaPreview(null)}) : null,
+      rebuildDialog(),
       doc?.format === 'pdf' && !state.layoutProgress
-        ? h(LayoutStatus,{key:doc.id,content,t,onResume:actions.resumeVisionLayout}) : null,
+        ? h(LayoutStatus,{key:doc.id,content,t,onResume:actions.resumeVisionLayout,
+          onRefreshFailed:retryPlan?.canRefresh && !inlineMath.batch ? () => askRebuild('review') : undefined}) : null,
       // ----- stage -------------------------------------------------------------------
       h(
         'div',
-        { className: 'dr-reader-stage', 'data-compact': viewportWidth <= 900 ? 'true' : undefined, style: { '--dr-ai-width': `${effectiveRightWidth}px` } },
+        { className: 'dr-reader-stage', 'data-compact': compact || undefined, 'data-source-view': sourceView || undefined,
+          style: { '--dr-ai-width': `${effectiveRightWidth}px` } },
+        sourceView && compact ? h(Button, {
+          className: 'dr-return-to-chat', size: 'sm', onClick: () => setSourceView(false),
+        }, aiOpen ? t('ai.backToChat', 'Back to chat') : t('ai.backToNotes', 'Back to notes')) : null,
         leftOpen
           ? h(
               React.Fragment,
@@ -1407,6 +1505,11 @@ export function ReaderShell({ doc, content, annotations, aux, loading, onExtract
               onMouseUp: handleSelectionFromDom,
               onKeyUp: handleSelectionFromDom,
             },
+            h(ReflowPosition, {
+              root: scrollRootRef, appearance,
+              docId: mode === 'reflow' && restored && !loading && !reflowRequest ? doc?.id : null,
+              sidebarWidth: compact ? 0 : (leftOpen ? effectiveLeftWidth : 0) + (aiOpen ? effectiveRightWidth : 0),
+            }),
             h(
               'div',
               {
@@ -1607,7 +1710,8 @@ function SearchPanel({ t, query, setQuery, results, searching, selected, searchP
     return labels
   }, [toc,blocks])
   const mediaLabels = React.useMemo(() => new Map(media.map(entry => [
-    entry.id, [t(`media.${entry.kind}`,entry.kind), entry.number].filter(Boolean).join(' '),
+    entry.id, entry.block.layoutFailed || entry.block.mediaFallback ? t('reader.original','Original')
+      : [t(`media.${entry.kind}`,entry.kind), entry.number].filter(Boolean).join(' '),
   ])), [media,t])
   return h(
     'div',
@@ -1641,7 +1745,7 @@ function SearchPanel({ t, query, setQuery, results, searching, selected, searchP
           { key: `${result.blockId}-${first+index}`, type: 'button', className: 'dr-search-hit', ref:selected===first+index?currentRef:undefined,
             'aria-current':selected===first+index?'true':undefined, onClick: () => onJump(result) },
           h('span', null, result.before, h('mark', null, result.match), result.after),
-          h('span', { className: 'dr-search-hit-meta' }, [result.translated && t('reader.search.translation','Translation'), mediaLabels.get(result.blockId), result.page && `p.${result.page}`, blockLabels.get(result.blockId)].filter(Boolean).join(' · ')),
+          h('span', { className: 'dr-search-hit-meta' }, [result.translated && t('reader.search.translation','Translation'), mediaLabels.get(result.blockId), result.page && `p.${result.page}${result.endPage ? '–'+result.endPage : ''}`, blockLabels.get(result.blockId)].filter(Boolean).join(' · ')),
         ),
       ),
     ),

@@ -51,15 +51,30 @@ export function parserInlineMath(source,content,parserVersion='unknown',{keepUnr
   try{return{...validateInlineMath({segments},source,{sourceAlignedParser:true}),gaps,enabled:true,origin:{engine:'mineru',parserVersion,alignment:'unique-prose-context'},request:null}}catch{return null}
 }
 
-export function contentInlineRecords(content,manual={}){
-  const blocks=Array.isArray(content?.blocks)?content.blocks:(content?.pages??[]).flatMap(page=>page.blocks??[]),result={},byId=new Map(blocks.map(block=>[block.id,block]))
-  for(const block of blocks){
-    const record=readInlineRecord(block.parserInlineMath,block.text)
-    if(record)result[block.id]=record
+export function indexInlineRecords(content) {
+  const blocks = Array.isArray(content?.blocks) ? content.blocks : (content?.pages ?? []).flatMap(page => page.blocks ?? [])
+  const parser = {}, byId = new Map()
+  for (const block of blocks) {
+    byId.set(block.id, block)
+    const record = readInlineRecord(block.parserInlineMath, block.text)
+    if (record) parser[block.id] = record
   }
-  for(const [id,saved] of Object.entries(manual)){
-    const block=byId.get(id),record=block&&readInlineRecord(saved,block.text)
-    if(record)result[id]=combineInlineRecords(result[id],record)
+  return { parser, byId }
+}
+
+// Only visit saved overrides on the second pass. A display-time join can change
+// the text for an existing ID, so validate against the reader's actual source.
+export function inlineRecordUpdates({ parser, byId }, manual, storedOnly) {
+  const updates = {}
+  for (const [id, saved] of Object.entries(manual ?? {})) {
+    const block = byId.get(id)
+    const record = block && readInlineRecord(saved, block.text)
+    if (record) updates[id] = storedOnly ? combineInlineRecords(parser[id], record) : record
   }
-  return result
+  return updates
+}
+
+export function contentInlineRecords(content, manual) {
+  const index = indexInlineRecords(content)
+  return Object.assign(index.parser, inlineRecordUpdates(index, manual, true))
 }

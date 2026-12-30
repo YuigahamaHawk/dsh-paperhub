@@ -11,6 +11,10 @@ import { AiGateway } from '../host/ai.js'
 import { ReaderStore } from '../host/store.js'
 import { paragraphCropPlan } from '../shared/inline-math-crops.js'
 import { parserInlineMath } from '../shared/parser-inline.js'
+import { runInlineBatch } from '../client-src/inline-batch.js'
+import { readerMathMarkup } from '../client-src/inline-typography.js'
+import { READER_CSS } from '../client-src/styles.js'
+import { createT } from '../client-src/i18n.js'
 
 const source = 'Let p d be a value. We define p = 100 D sum d = 1 D hat p d p d. This is the complete paragraph.'
 const answer = { segments: [
@@ -34,6 +38,52 @@ test('one-click math targets only unresolved, source-located PDF paragraphs with
   const content = { pages: [{ n: 1, blocks }] }
   const entries = { done: { record: { source: blocks[4].text, enabled: false } } }
   assert.deepEqual(inlineMathBatchBlocks(content, entries).map(b => b.id), ['formula'])
+})
+
+test('inline batch stops on a provider pause, releases the PDF and reopens only missing passages on user retry', async () => {
+  const t = createT()
+  t.setLocaleOverride('zh-CN')
+  const blocks = ['a','b','c','d'].map(id => ({ id, kind: 'paragraph', text: 'Let p d be a value.', rect: { x:.1,y:.1,w:.6,h:.05 } }))
+  const content = { pages: [{n:1,blocks}] }
+  const entries = {}, events = []
+  const options = {
+    signal: new AbortController().signal, entries, t, onProgress() {},
+    resume: async () => events.push('resume'),
+    openPdf: async () => {
+      events.push('open')
+      return { destroy() { events.push('destroy') } }
+    },
+    run: async (block, force) => {
+      assert.equal(force, false)
+      events.push(block.id)
+      if (block.id === 'b' && !entries.b) {
+        entries.b = { errorCode:'model-auth-paused' }
+        return { ok:false, code:'model-auth-paused' }
+      }
+      entries[block.id] = { record:{ source:block.text } }
+      return { ok:true }
+    },
+  }
+  const first = await runInlineBatch({ ...options, blocks: inlineMathBatchBlocks(content,entries) })
+  assert.equal(first.processed, 2)
+  assert.equal(first.failed, 1)
+  assert.match(first.error, /段内排版已暂停.*2\/4/)
+  assert.deepEqual(events, ['open','a','b','destroy'])
+  const next = await runInlineBatch({ ...options, blocks: inlineMathBatchBlocks(content,entries) })
+  assert.equal(next.processed, 3)
+  assert.equal(next.error, '')
+  assert.deepEqual(events.slice(4), ['resume','open','b','c','d','destroy'])
+})
+
+test('inline recognition distinguishes isolated validation problems from a service-wide limit', async () => {
+  const outcomes = ['inline-invalid', 'model-rate-limit', 'model-quota']
+  const result = await runInlineBatch({
+    blocks: outcomes.map(id => ({id})), entries:{}, t:createT(), signal:new AbortController().signal,
+    openPdf:async()=>({destroy(){}}), onProgress(){}, run:async ({id})=>({ok:false,code:id}),
+  })
+  assert.equal(result.processed,2)
+  assert.equal(result.failed,2)
+  assert.match(result.error,/Inline math paused after 2 of 3/)
 })
 
 test('full-text Markdown follows translation visibility and restores math in both languages', () => {
@@ -126,6 +176,28 @@ test('MathML Core uses distinct mathematical alphabets instead of ignored varian
   assert.match(markup, /ℝ/); assert.match(markup, /𝐑/)
   assert.match(markup, /mathvariant="normal">R/)
   assert.doesNotMatch(markup, /mathvariant="(?:script|double-struck|bold)"/)
+})
+
+test('reader typography distinguishes upright names from variables, norm bars and transposes', () => {
+  const latex = String.raw`\mathrm{MoE}_l+\operatorname{Softmax}(W_l^\top x)+\lambda\|W\|^2+\mathbb R`
+  const markup = readerMathMarkup(latex)
+  const names = [...markup.matchAll(/<mi class="dr-math-roman" mathvariant="normal">([^<]+)<\/mi>/g)]
+  assert.deepEqual(names.map(m => m[1]), ['M', 'o', 'E', 'Softmax'])
+  assert.equal(markup.replaceAll(' class="dr-math-roman"', ''), inlineMathMarkup(latex))
+  assert.match(markup, /<mi mathvariant="normal">∥<\/mi>/)
+  assert.match(markup, /<mi mathvariant="normal">⊤<\/mi>/)
+  assert.match(markup, /<mi>ℝ<\/mi>/)
+})
+
+test('reader neutralizes the host KaTeX scale locally and leaves MathML script sizes alone', () => {
+  const markup = readerMathMarkup(String.raw`k=1\text{-th}`)
+  assert.match(markup, /^<span class="katex"><math\b/)
+  assert.match(markup, /<mn>1<\/mn><mtext>-th<\/mtext>/)
+  assert.match(READER_CSS, /\.dr-inline-math\s*>\s*\.katex\s*\{[^}]*\bfont:\s*inherit\b/)
+  assert.match(READER_CSS, /\.dr-inline-math math\s*\{[^}]*\bfont-size:\s*1em\b/)
+  const upright = READER_CSS.match(/\.dr-inline-math :is\(mtext,mn,\.dr-math-roman\)\s*\{([^}]+)\}/)?.[1]
+  assert.match(upright, /font-family:\s*var\(--dr-font-family\)/)
+  assert.doesNotMatch(upright, /font-size|font:/)
 })
 
 test('changed prose, missing digits, unreadable and unrenderable mathematics are rejected', () => {

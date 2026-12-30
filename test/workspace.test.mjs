@@ -7,11 +7,156 @@ import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {READER_CSS} from '../client-src/styles.js'
 import {normalizeTabs,closeTab,moveTab} from '../shared/reader-tabs.js'
+import {createTabContentCache} from '../client-src/tab-content.js'
+import {CONTENT_REVISION} from '../client-src/content-revision.js'
+import {readingBatches,revealReadingTarget,sectionLookup} from '../client-src/reflow-batches.js'
 import {zipStored} from '../shared/zip-writer.js'
 import {sanitizeMathElement} from '../shared/mathml.js'
 import {findInBlocks,indexDocumentSearch} from '../shared/document-search.js'
+import {readingContent,readingAnnotations} from '../client-src/reading-flow.js'
+import {listRows,alignedListRows,listSegments,listMarkdown} from '../client-src/reading-list.js'
+import {applyLayoutPlan} from '../client-src/layout-plan.js'
 import {shellRenderHealth} from '../shared/render-health.js'
-import {matchMathSpacing,resolveReadingAnchor, reflowBlockAtPdfPoint, pdfPointScrollTop, visiblePdfPoint} from '../client-src/source-anchors.js'
+import {changesReadingGeometry,snapshotReadingPosition,restoreReadingPosition} from '../client-src/reflow-position.js'
+import {PAPER_THEMES,resolvePaper} from '../client-src/util.js'
+import {matchMathSpacing,resolveReadingAnchor, reflowBlockAtPdfPoint, pdfPointScrollTop, visiblePdfPoint, originalPointInBlock} from '../client-src/source-anchors.js'
+
+test('tab bodies obey both limits and never substitute a stale or closed snapshot', async () => {
+ const cache=createTabContentCache({limit:2,budget:10})
+ const api={rpc:async (_, {id,ifRevision})=>ifRevision
+   ? {doc:{id},unchanged:true,revision:ifRevision}
+   : {doc:{id},content:{[CONTENT_REVISION]:id},revision:id,contentBytes:4}}
+ const visit=async (id,size)=>{
+   const snapshot=await cache.read(api,id)
+   cache.remember(id,{...snapshot,contentBytes:size??snapshot.contentBytes})
+   return snapshot.content
+ }
+ const first=await visit('a'),second=await visit('b')
+ assert.equal(await visit('a'),first)
+ await visit('c')
+ assert.notEqual((await cache.read(api,'b')).content,second)
+ const big=await visit('d',8)
+ assert.notEqual((await cache.read(api,'a')).content,first)
+ assert.equal((await cache.read(api,'d')).content,big)
+ cache.retain(['a'])
+ assert.notEqual((await cache.read(api,'d')).content,big)
+ const tooBig=await visit('e',11)
+ assert.notEqual((await cache.read(api,'e')).content,tooBig)
+ const saved=await visit('f')
+ saved[CONTENT_REVISION]='edited'
+ assert.notEqual((await cache.read(api,'f')).content,saved)
+ const legacy={doc:{id:'g'},content:{pages:[]}}
+ assert.equal(await cache.read({rpc:async()=>legacy},'g'),legacy)
+})
+
+test('late reflow anchors need only nearby batches while section lookup covers hidden headings',()=>{
+ const blocks=Array.from({length:1801},(_,i)=>({id:'b'+i,text:'Paragraph '+i}))
+ blocks[400].sourceIds=['merged-heading']
+ const batches=readingBatches(blocks)
+ const target=1312
+ const seen=revealReadingTarget(new Set(),target,blocks.length)
+ assert.deepEqual([...seen],[40,41])
+ assert.ok(batches[40].end===target&&batches[41].start===target)
+ assert.equal(batches.at(-1).end,blocks.length)
+ assert.equal(revealReadingTarget(seen,target,blocks.length),seen)
+ const start=revealReadingTarget(seen,0,blocks.length)
+ assert.deepEqual([...start],[40,41,0])
+ assert.deepEqual([...revealReadingTarget(start,1800,blocks.length)],[40,41,0,56])
+ const chapters=[{blockId:'b20'},{blockId:'merged-heading'},{blockId:'b1350'}]
+ const section=sectionLookup(blocks,chapters)
+ assert.equal(section('b0'),null)
+ assert.equal(section('b1312'),chapters[1])
+ assert.equal(section('b1350'),chapters[2])
+})
+
+test('paper selection overrides the reading theme in both directions and auto follows it',()=>{
+  for (const dark of [true,false]) {
+    const auto=dark ? PAPER_THEMES.dark : PAPER_THEMES.light
+    assert.equal(resolvePaper({},dark),auto)
+    assert.equal(resolvePaper({appearance:{paper:'auto'}},dark),auto)
+    for(const [paper,palette] of Object.entries(PAPER_THEMES)) {
+      assert.equal(resolvePaper({appearance:{paper}},dark),palette)
+    }
+  }
+})
+
+test('paper controls, secondary text and active accents stay legible on the page and on raised surfaces',()=>{
+  function luminance(hex) {
+    const [r,g,b]=hex.slice(1).match(/../g).map(channel=>{
+      const v=parseInt(channel,16)/255
+      return v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4
+    })
+    return .2126*r+.7152*g+.0722*b
+  }
+  for(const [paper,palette] of Object.entries(PAPER_THEMES)) {
+    for(const color of ['fg','muted','accent']) for(const layer of ['bg','surface']) {
+      const a=luminance(palette[color]),b=luminance(palette[layer])
+      assert.ok((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,paper+' '+color+' on '+layer)
+    }
+  }
+})
+
+test('reflow preserves the reading line only for geometry changes in the same active document',()=>{
+ const initial={docId:'a',appearance:{fontSize:18},sidebarWidth:320}
+ for(const key of ['pageWidth','wideMode','fontFamily','fontSize','paragraphSpacing','lineHeight']) {
+   assert.equal(changesReadingGeometry(initial,{...initial,appearance:{...initial.appearance,[key]:22}}),true)
+ }
+ assert.equal(changesReadingGeometry(initial,{...initial,sidebarWidth:0}),true)
+ assert.equal(changesReadingGeometry(initial,{...initial,appearance:{...initial.appearance,paper:'dark'}}),false)
+ assert.equal(changesReadingGeometry(initial,{...initial,docId:'b',sidebarWidth:0}),false)
+ assert.equal(changesReadingGeometry(initial,{...initial,docId:null,sidebarWidth:0}),false)
+})
+
+test('font and width changes keep the paragraph at its viewport offset without accumulating rounding error',()=>{
+ let height=120, measures=0
+ const root={clientHeight:690,scrollTop:120000-45,getBoundingClientRect:()=>({top:80}),
+   querySelectorAll:()=>items,contains:el=>items.includes(el)}
+ const items=Array.from({length:1400},(_,idx)=>({getBoundingClientRect:()=>{
+   measures++
+   const top=80+height*idx-root.scrollTop
+   return {top,bottom:top+height,height}
+ }}))
+ const point=snapshotReadingPosition(root)
+ assert.equal(point.block,items[1000])
+ assert.equal(point.offset,45)
+ assert.ok(measures<20)
+ height=180.0004
+ restoreReadingPosition(root,point)
+ root.scrollTop=Math.round(root.scrollTop)
+ assert.equal(root.scrollTop,179955)
+ assert.equal(snapshotReadingPosition(root,point),point)
+ root.scrollTop+=180
+ assert.equal(snapshotReadingPosition(root,point).block,items[1001])
+ root.scrollTop=0
+ assert.equal(snapshotReadingPosition(root,point),null)
+ items.length=0
+ restoreReadingPosition(root,point)
+ assert.equal(root.scrollTop,0)
+})
+
+test('a long paragraph follows a character on the current line across a large change of line wrapping',()=>{
+ let width=100
+ const root={clientHeight:690,scrollTop:700,getBoundingClientRect:()=>({top:0}),querySelectorAll:()=>[block],contains:el=>el===block}
+ const text={length:9000,data:'line',parentElement:{closest:()=>null}}
+ const block={contains:node=>node===text,getBoundingClientRect:()=>({top:-root.scrollTop,bottom:2000,height:2700}),
+   ownerDocument:{
+     createTreeWalker:()=>({nextNode:()=>text}),
+     createRange:()=>({
+       startContainer:text,selectNodeContents(){},setStart(node,index){this.index=index},setEnd(){},
+       getBoundingClientRect(){
+         if(this.index===undefined)return block.getBoundingClientRect()
+         const top=Math.floor(this.index/width)*30-root.scrollTop
+         return {top,bottom:top+25,height:25}
+       },
+     })
+   }
+ }
+ const point=snapshotReadingPosition(root)
+ assert.equal(point.glyph.index,2849)
+ width=50
+ restoreReadingPosition(root,point)
+ assert.equal(point.glyph.getBoundingClientRect().top,140)
+})
 
 test('saved tabs discard duplicates, missing documents and invalid ids and bound open sessions',()=>{
  assert.deepEqual(normalizeTabs(['a','b','a','missing',null],['a','b']),['a','b'])
@@ -78,6 +223,75 @@ test('MathML preserves formula structure but drops active content and untrusted 
  const result=sanitizeMathElement(root)
  assert.match(result.html,/<mfrac><mi>x<\/mi><mn>2<\/mn><\/mfrac>/);assert.equal(result.text,'x2')
  assert.ok(!/onclick|href|script|annotation|evil/.test(result.html))
+})
+
+function seam() {
+ const fragment = (n,text,y) => {
+   const rect = {x:.1,y,w:.77,h:.025}
+   const id = 'b'+n, block={id,kind:'paragraph',text,page:n,sourceRect:rect,sourceIds:[id]}
+   return {n,vision:{mediaFallback:true},layoutFailed:true,blocks:[block],visionSourceBlocks:[{...block}]}
+ }
+ const pages = [fragment(7,'Recruit the team and',.91),fragment(8,'check the reports.',.04)]
+ pages[0].blocks.unshift({id:'box',kind:'pageFigure',page:7,mediaFallback:true,rect:{x:.1,y:.1,w:.8,h:.4}})
+ return {pages,visionLayoutErrors:pages.map(p=>({page:p.n,stage:'validation',code:'media-caption'}))}
+}
+test('a verified seam projects one natural paragraph with page-specific search and annotation offsets',()=>{
+ const doc=seam(),copy=structuredClone(doc)
+ const view=readingContent(doc),blocks=view.pages.flatMap(p=>p.blocks)
+ const hit = findInBlocks(blocks,'team and\ncheck the')[0]
+ assert.deepEqual([hit.blockId,hit.page,hit.endPage,hit.match],['b7',7,8,'team and check the'])
+ assert.equal(findInBlocks(blocks,'reports')[0].page,8)
+ assert.equal(findInBlocks(blocks,'Recruit')[0].endPage,undefined)
+ assert.equal(view.pages[1].blocks.length,0)
+ assert.equal(reflowBlockAtPdfPoint(view.pages,8,.05),'b7')
+ assert.equal(originalPointInBlock(view.pages,blocks.at(-1),.1,findInBlocks(blocks,'reports')[0]).page,8)
+ assert.equal(originalPointInBlock(view.pages,blocks.at(-1),.1).page,7)
+ const original={text:'check',target:{blockId:'b8',kind:'reflow',start:0,end:5}}
+ const [note]=readingAnnotations([original],blocks)
+ assert.equal(note.target.blockId,'b7')
+ assert.equal(blocks.at(-1).text.slice(note.target.start,note.target.end),'check')
+ assert.equal(original.target.blockId,'b8')
+ assert.deepEqual(doc,copy)
+})
+test('reading projection rejects uncertain text, unrelated pages and unverified material at the seam',()=>{
+ for(const edit of [
+   d=>d.pages[1].n++,
+   d=>d.pages[1].blocks[0].kind='heading',
+   d=>d.pages[0].blocks[0].rect.h=.85,
+   d=>d.pages[1].visionSourceBlocks=[],
+   d=>d.pages[1].vision.mediaFallback=false,
+   d=>d.pages[0].blocks.at(-1).text='No.',
+   d=>d.visionLayoutErrors.push({page:7,brokenTableLink:true}),
+ ]) {
+   const doc=seam();edit(doc)
+   assert.equal(readingContent(doc).pages[1].blocks.length,1)
+ }
+})
+test('ordinary joins and older saved flow bases share exact page offsets after dehyphenation',()=>{
+ const doc=seam(); doc.visionLayoutErrors=[]
+ for (const page of doc.pages) {page.layoutFailed=false;page.vision={}}
+ doc.pages[0].blocks.at(-1).text='A cross-'
+ doc.pages[1].blocks[0].text='ing.'
+ const saved=applyLayoutPlan(doc,null,{inferContinuations:true}).content
+ const joined=saved.pages[0].blocks.at(-1)
+ assert.equal(joined.text,'A crossing.')
+ assert.equal(joined.sourceRanges[0].end,7)
+ delete joined.sourceRanges
+ assert.equal(findInBlocks(readingContent(saved).pages[0].blocks,'ing.')[0].page,8)
+})
+test('list items follow the original lines and nesting without changing the indexed text or formula spans',()=>{
+ const text='1. Example x. (a) Check. 2. Finish.'
+ const lines=['1. Example x.','(a) Check.','2. Finish.']
+ const src = new Map(lines.map((s,i)=>[i,{text:s,sourceRect:{x:i===1?.15:.1}}]))
+ const rows=listRows({text,sourceIds:[0,1,2]},src)
+ assert.deepEqual(rows.map(r=>r.depth),[0,1,0])
+ assert.deepEqual(listMarkdown(text,rows).split('\n'),[lines[0],'    '+lines[1],lines[2]])
+ const segs=listSegments(rows,[{type:'text',text:'1. Example '},{type:'math',source:'x'},{type:'text',text:'. (a) Check. 2. Finish.'}])
+ assert.equal(segs.flat().map(s=>s.source??s.text).join(''),text)
+ assert.equal(segs[0][1].source,'x')
+ assert.equal(alignedListRows(rows,'1. 示例 (a) 检查 2. 结束').length,3)
+ assert.equal(alignedListRows(rows,'1. 示例 3. 结束'),null)
+ assert.equal(listRows({text:'1. Value 3.14 was observed. 4.2 is larger.'},new Map()),null)
 })
 
 test('document search includes completed Chinese translations and bounds large result sets',()=>{

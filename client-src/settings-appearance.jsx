@@ -4,8 +4,8 @@
 // are debounced so dragging does not spam the host with `settings.set` calls. The preview block is
 // painted with the app-level `--dr-*` CSS variables, so it always matches the real reading surface.
 import React from 'react'
-import { DEFAULT_SETTINGS, resolvePaper, useApp, useInterfaceDark, useSettings } from './store.jsx'
-import { PAPER_THEMES, clamp, clsx, debounce } from './util.js'
+import { DEFAULT_SETTINGS, useApp, useInterfaceDark, useSettings } from './store.jsx'
+import { PAPER_THEMES, resolvePaper, clamp, clsx, debounce } from './util.js'
 import { SegmentedControl, Select, Slider, Switch } from './ui.jsx'
 import { IconAuto, IconMoon, IconSun } from './icons.jsx'
 
@@ -17,6 +17,7 @@ const APPEARANCE_KEYS = [
   'lineHeight',
   'paragraphSpacing',
   'pageWidth',
+  'wideMode',
   'justify',
   'hyphenate',
   'showProgress',
@@ -68,7 +69,7 @@ function numberOr(value, fallback) {
   return Number.isFinite(numeric) ? numeric : fallback
 }
 
-/** Interface theme (system / light / dark) + reading paper + typography controls. */
+/** Reading theme (system / light / dark) + reading paper + typography controls. */
 export function AppearanceSettings() {
   const [settings, patchSettings] = useSettings()
   const app = useApp()
@@ -181,7 +182,8 @@ export function AppearanceSettings() {
   const fontSize = clamp(numberOr(draft.fontSize, DEFAULT_SETTINGS.appearance.fontSize), 13, 32)
   const lineHeight = clamp(numberOr(draft.lineHeight, DEFAULT_SETTINGS.appearance.lineHeight), 1.2, 2.6)
   const paragraphSpacing = clamp(numberOr(draft.paragraphSpacing, DEFAULT_SETTINGS.appearance.paragraphSpacing), 0.2, 2.5)
-  const pageWidth = clamp(numberOr(draft.pageWidth, DEFAULT_SETTINGS.appearance.pageWidth), 520, 1100)
+  const pageWidth = clamp(numberOr(draft.pageWidth, DEFAULT_SETTINGS.appearance.pageWidth), 520, 1600)
+  const widthLabel = draft.wideMode ? translate(t, 'reader.width.full', 'Full') : `${Math.round(pageWidth)}px`
   const justify = draft.justify === true
   const hyphenate = draft.hyphenate === true
   const showProgress = draft.showProgress !== false
@@ -220,12 +222,12 @@ export function AppearanceSettings() {
         {translate(
           t,
           'settings.appearance.hint',
-          'Interface theme, reading paper, typography and layout. Changes apply live to the reading surface.',
+          'Auto follows the reading theme. Choose a paper color to apply it to the whole reader, including tabs, the toolbar and both sidebars. The library follows DSH.',
         )}
       </p>
 
       <div className="dr-field">
-        <div className="dr-field-label">{translate(t, 'settings.themeMode', 'Interface theme')}</div>
+        <div className="dr-field-label">{translate(t, 'settings.themeMode', 'Reading theme')}</div>
         <SegmentedControl value={themeMode} options={themeOptions} onChange={(value) => update({ themeMode: value }, true)} />
       </div>
 
@@ -303,11 +305,11 @@ export function AppearanceSettings() {
         <Slider
           value={pageWidth}
           min={520}
-          max={1100}
+          max={1600}
           step={10}
           label={translate(t, 'reader.pageWidth', 'Page width')}
-          display={`${Math.round(pageWidth)}px`}
-          onChange={(value) => update({ pageWidth: clamp(Math.round(Number(value) || DEFAULT_SETTINGS.appearance.pageWidth), 520, 1100) })}
+          display={widthLabel}
+          onChange={(value) => update({ pageWidth: value, wideMode: false })}
         />
       </div>
 
@@ -331,7 +333,7 @@ export function AppearanceSettings() {
               'The craft of reading is the craft of attention: typography gives language a durable visual form. 字体是文字的呼吸，行距是阅读的节奏。',
             )}
           </p>
-          <div style={STYLES.previewMeta}>{`${Math.round(fontSize)}px · ${lineHeight.toFixed(2)} · ${paragraphSpacing.toFixed(2)}em · ${Math.round(pageWidth)}px`}</div>
+          <div style={STYLES.previewMeta}>{`${Math.round(fontSize)}px · ${lineHeight.toFixed(2)} · ${paragraphSpacing.toFixed(2)}em · ${widthLabel}`}</div>
         </div>
       </div>
     </div>

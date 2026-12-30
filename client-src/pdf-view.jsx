@@ -1,8 +1,7 @@
 // PDF reading view: two renderers over the same PdfContent.
 //
 //  - mode "reflow":  reflowed text blocks rendered through <ParagraphBlock>, paginated by
-//    small page separators and mounted progressively (IntersectionObserver sentinel) so a
-//    500-page PDF opens instantly.
+//    small page separators. The saved position and nearby blocks mount first.
 //  - mode "original": a virtualized stack of pdf.js page canvases with a selectable text
 //    layer, hi-DPI rendering, zoom / fit-width controls, pdf-kind annotation rects and
 //    in-page text selection that reports normalized rects back to the reader session.
@@ -23,13 +22,11 @@ import { latexToMathML } from './latex.js'
 import { clamp, clsx } from './util.js'
 import { cropRegionCanvas, regionRenderInputs } from './region-crop.js'
 import { tableReadingOrder } from '../shared/media-index.js'
-import { pdfPointScrollTop, resolveReadingAnchor, visiblePdfPoint } from './source-anchors.js'
+import { pdfPointScrollTop, visiblePdfPoint } from './source-anchors.js'
+import { ReflowWindow } from './reflow-window.jsx'
+import { snapshotReadingPosition, restoreReadingPosition } from './reflow-position.js'
 
 const h = React.createElement
-
-/** First paint batch (blocks) and batch size added by the sentinel. */
-const INITIAL_BLOCKS = 64
-const BLOCK_BATCH = 128
 
 /** Horizontal breathing room around the original page stack. */
 const PAGE_GUTTER = 18
@@ -48,7 +45,7 @@ const PDF_CSS = `
 .dr-pdf-toolbar-sep{width:1px;height:18px;background:var(--dr-paper-border,var(--dsw-alias-border-l1));margin:0 2px}
 .dr-pdf-pages{display:flex;flex-direction:column;align-items:center;gap:20px;width:100%;padding:0 ${PAGE_GUTTER}px;box-sizing:border-box}
 .dr-pdf-page{position:relative;flex:none;background:#fff;border-radius:2px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.18),0 1px 2px rgba(0,0,0,.1)}
-.dr-pdf-page.is-idle{background:color-mix(in srgb,#fff 62%,var(--dr-paper-surface,#f4f4f6))}
+.dr-pdf-page.is-idle{background:var(--dr-paper-surface,#f4f4f6)}
 .dr-pdf-canvas-host{position:absolute;inset:0}
 .dr-pdf-canvas-host canvas{display:block;width:100%;height:100%}
 .dr-pdf-text-layer{position:absolute;inset:0;z-index:2;overflow:clip;line-height:1;text-align:initial;opacity:1}
@@ -58,7 +55,7 @@ const PDF_CSS = `
 .dr-pdf-text-layer span::-moz-selection{background:rgba(64,128,255,.34);color:transparent}
 .dr-pdf-ann-layer{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden}
 .dr-pdf-ann-layer .dr-highlight-rect{pointer-events:auto}
-.dr-pdf-page-status{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;font-size:12.5px;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,#fff 64%,transparent)}
+.dr-pdf-page-status{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;font-size:12.5px;color:var(--dr-paper-muted);background:var(--dr-paper-surface)}
 .dr-pdf-page-status.is-error{color:var(--dsw-alias-state-error-primary)}
 .dr-pdf-status{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:84px 26px;text-align:center;color:var(--dr-paper-muted,var(--dsw-alias-label-secondary));font-size:13px;line-height:1.6}
 .dr-pdf-status-text{max-width:460px;color:var(--dr-paper-fg,var(--dsw-alias-label-primary));font-size:13.5px}
@@ -168,7 +165,7 @@ export function regionImageKey(docId,block,variant){
 }
 export async function renderRegionImage(pdf, block, variant, docId) {
   const key=regionImageKey(docId,block,variant)
-  if(regionCache.has(key))return regionCache.get(key)
+  if(regionCache.has(key))return regionCache.get(key).src
   const pageNumber = Math.max(1, Number(block?.page) || 1)
   const rawRect = block?.cropRect ?? block?.rect
   const hasRect =
@@ -232,24 +229,42 @@ export async function renderRegionImage(pdf, block, variant, docId) {
   }
   const src=variant==='formula'?output.toDataURL('image/png'):output.toDataURL('image/jpeg',0.94)
   if(regionCache.size>=REGION_CACHE_MAX)regionCache.delete(regionCache.keys().next().value)
-  regionCache.set(key,src)
+  regionCache.set(key,{src,width:output.width,height:output.height})
   return src
+}
+
+// After a distant scrollbar jump, a crop just above the viewport may finish
+// after the reader has started scrolling. Pin the current line for that commit
+// only, using the same pre-paint measurement as a change of paper width.
+class CropPosition extends React.Component {
+  getSnapshotBeforeUpdate(previous) {
+    const { root, region, src } = this.props
+    if (!root || !region.current || !src || src === previous.src) return null
+    if (region.current.getBoundingClientRect().bottom > root.getBoundingClientRect().top + 140) return null
+    const point = snapshotReadingPosition(root)
+    return point && point.offset < root.clientHeight ? point : null
+  }
+  componentDidUpdate(previous, state, point) {
+    restoreReadingPosition(this.props.root, point)
+  }
+  render() { return null }
 }
 
 /**
  * One lazily rendered page region in the reflow: figures and display equations are cropped from
  * the original page only when they scroll near the viewport, then cached in memory.
  */
-function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfFailed = false }) {
+function PdfRegion({ pdf, requestPdf, docId, block, variant, number, reader, t, failed: pdfFailed = false }) {
   // Include the crop rectangle: after a reflow/re-extraction the block id often survives while
   // the rect changes, and a doc|block|variant key would replay the old, wrong crop.
   const cacheKey = regionImageKey(docId, block, variant)
-  const [inkPixelWidth, setInkPixelWidth] = React.useState(null)
-  const [src, setSrc] = React.useState(() => regionCache.get(cacheKey) ?? '')
+  // Reserve the exact cached crop's dimensions before the browser decodes it.
+  // Otherwise every equation above a restored line shifts the first frame.
+  const [image, setImage] = React.useState(() => regionCache.get(cacheKey))
+  const src = image?.src ?? ''
   const [failure, setFailure] = React.useState(null)
   React.useEffect(() => {
-    setSrc(regionCache.get(cacheKey) ?? '')
-    setInkPixelWidth(null)
+    setImage(regionCache.get(cacheKey))
     setFailure(null)
   }, [cacheKey])
   const hostRef = React.useRef(null)
@@ -283,19 +298,23 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
   }, [reader.scrollRoot, src])
 
   React.useEffect(() => {
-    if (!visible || src !== '' || !pdf || failure) return undefined
+    if (!visible || src !== '' || failure) return undefined
+    if (!pdf) {
+      requestPdf()
+      return undefined
+    }
     let cancelled = false
     renderRegionImage(pdf, block, variant, docId)
       .then((dataUrl) => {
         if (cancelled) return
         if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) throw new Error('empty region image')
-        setSrc(dataUrl)
+        setImage(regionCache.get(cacheKey) ?? {src: dataUrl})
       })
       .catch((reason) => {
         if (!cancelled) setFailure({ code: reason?.blank ? 'blank' : reason?.code, detail: String(reason?.message ?? reason).slice(0, 180) })
       })
     return () => { cancelled = true }
-  }, [block, cacheKey, docId, failure, pdf, src, variant, visible])
+  }, [block, cacheKey, docId, failure, pdf, requestPdf, src, variant, visible])
 
   const openOriginal = () => {
     try {
@@ -305,7 +324,10 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
       /* stale reader session */
     }
   }
-  const label = block.structure === 'algorithm' ? t('media.algorithm', 'Algorithm') : variant === 'formula' ? t('reader.formula', 'Formula') : variant === 'page' ? t('reader.figurePage', 'Figure page') : t('reader.figure', 'Figure')
+  const label = block.mediaFallback || block.layoutFailed && reader.reviewPages?.has(block.page)
+    ? t('reader.mediaFallback', 'Caption unverified · View original page') :
+    block.layoutFailed ? t('reader.failedOriginal', 'Layout unavailable · View original page') :
+    block.structure === 'algorithm' ? t('media.algorithm', 'Algorithm') : variant === 'formula' ? t('reader.formula', 'Formula') : variant === 'page' ? t('reader.figurePage', 'Figure page') : t('reader.figure', 'Figure')
   let failureMessage
   if (failure?.code === 'blank') failureMessage = t('reader.regionBlank', 'This region has no visible content. Open the original page.')
   else if (failure?.code === PDF_PAGE_TIMEOUT) failureMessage = t('reader.regionTimeout', 'The original PDF page took too long to render.')
@@ -320,8 +342,14 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
       'data-region': variant,
       'data-layout-source': block.layoutSource ?? 'extraction',
     },
+    h(CropPosition, { root: reader.scrollRoot, region: hostRef, src }),
     src !== ''
-      ? h('button', {type:'button',className:'dr-media-open','aria-label':t('media.enlarge','Enlarge figure'),title:t('media.enlarge','Enlarge figure'),onClick:()=>reader.previewMedia?.({blockId:block.id,src})},h('img', { className: 'dr-region-img', src, onLoad: event => setInkPixelWidth(event.currentTarget.naturalWidth), style: variant === 'formula' && inkPixelWidth ? { width: `${Math.round(inkPixelWidth / 3 * (Number(reader.settings?.appearance?.fontSize) || 18) / (Number(block.fontSize) || 10))}px` } : undefined, alt: `${label} · ${t('reader.page', undefined, { page: block.page, total: '—' })}`, loading: 'lazy' }))
+      ? h('button', {type:'button',className:'dr-media-open','aria-label':t('media.enlarge','Enlarge figure'),title:t('media.enlarge','Enlarge figure'),onClick:()=>reader.previewMedia?.({blockId:block.id,src})},
+          h('img', {
+            className: 'dr-region-img', src, width: image.width, height: image.height,
+            style: variant === 'formula' && image.width ? { width: `${Math.round(image.width / 3 * (Number(reader.settings?.appearance?.fontSize) || 18) / (Number(block.fontSize) || 10))}px` } : undefined,
+            alt: `${label} · ${t('reader.page', undefined, { page: block.page, total: '—' })}`, loading: 'lazy',
+          }))
       : h(
           'div',
           { className: 'dr-region-placeholder' },
@@ -343,9 +371,14 @@ function PdfRegion({ pdf, docId, block, variant, number, reader, t, failed: pdfF
     src !== ''
       ? h(
           'button',
-          { type: 'button', className: 'dr-region-open is-floating', onClick: openOriginal, title: t('reader.regionOpen', 'Open this page in the original layout') },
+          { type: 'button', className: clsx('dr-region-open', !block.mediaFallback && !block.layoutFailed && 'is-floating'), onClick: openOriginal, title: t('reader.regionOpen', 'Open this page in the original layout') },
           h(IconBook, { size: 11 }),
+          block.mediaFallback || block.layoutFailed ? ` ${label} · ${block.page}` : null,
         )
+      : null,
+    block.layoutFailed && reader.retryPages?.includes(block.page)
+      ? h('button',{type:'button',className:'dr-region-open',style:{marginInlineStart:8},onClick:()=>reader.retryPage(block.page)},
+        t('reader.layout.retryPage','Retry this page…'))
       : null,
     variant === 'formula' && typeof number === 'string' && number !== '' ? h('span', { className: 'dr-formula-number' }, `(${number})`) : null,
   )
@@ -368,24 +401,21 @@ function PdfReflow({ content, reader, t }) {
   const inlinePageLinks = React.useMemo(() => new Set((content?.pages ?? [])
     .filter(page => page.blocks?.some(block => block.originalFigurePage)).map(page => page.n)), [content])
   const totalPages = Math.max(1, Number(content?.pageCount) || pages.length)
-  const totalBlocks = React.useMemo(() => pages.reduce((sum, page) => sum + (Array.isArray(page.blocks) ? page.blocks.length : 0), 0), [pages])
-  // Include the saved block in the first commit so opening a late page never paints page one.
-  const [visibleBlocks, setVisibleBlocks] = React.useState(() => {
-    const anchor = resolveReadingAnchor(reader.blocks, reader.session?.ui, reader.doc?.progress)
-    return anchor ? Math.max(INITIAL_BLOCKS, anchor.index + BLOCK_BATCH) : INITIAL_BLOCKS
-  })
-  const sentinelRef = React.useRef(null)
-  const hasRegions = React.useMemo(
-    () => pages.some((page) => Array.isArray(page.blocks) && page.blocks.some((block) => pdfRegionVariant(block) !== null)),
-    [pages],
-  )
+  const pageStarts = React.useMemo(() => {
+    const starts = new Map()
+    for (const page of pages) if (page.blocks?.length) starts.set(page.blocks[0], Number(page.n) || starts.size + 1)
+    return starts
+  }, [pages])
+  // A cached crop or text-only viewport needs neither the original file nor a worker.
+  const [needsPdf, setNeedsPdf] = React.useState(false)
+  const requestPdf = React.useCallback(() => setNeedsPdf(true), [])
   const [regionPdf, setRegionPdf] = React.useState(null)
   const [regionPdfError, setRegionPdfError] = React.useState(null)
   const api = reader.api
   const docId = reader.doc?.id ?? ''
 
   React.useEffect(() => {
-    if (!hasRegions || typeof docId !== 'string' || docId === '' || typeof api?.fileUrl !== 'function') return undefined
+    if (!needsPdf || typeof docId !== 'string' || docId === '' || typeof api?.fileUrl !== 'function') return undefined
     let cancelled = false
     let handle = null
     setRegionPdfError(null)
@@ -406,53 +436,9 @@ function PdfReflow({ content, reader, t }) {
       handle?.release()
       setRegionPdf(null)
     }
-  }, [api, docId, hasRegions])
+  }, [api, docId, needsPdf])
 
-  React.useLayoutEffect(()=>{
-    const id=reader.reflowRequest?.blockId
-    if(!id)return
-    const flat=pages.flatMap(page=>page.blocks??[]),at=flat.findIndex(block=>block.id===id||block.sourceIds?.includes(id))
-    if(at>=0)setVisibleBlocks(current=>Math.max(current,at+BLOCK_BATCH))
-  },[reader.reflowRequest,pages])
-
-  const view = React.useMemo(() => {
-    const entries = []
-    let budget = Math.max(0, visibleBlocks)
-    let hasMore = false
-    outer: for (const page of pages) {
-      const blocks = Array.isArray(page.blocks) ? page.blocks : []
-      if (blocks.length === 0) continue // scanned pages only appear in original mode
-      entries.push({ type: 'page', key: `pdf-page-${page.n}`, page: Number(page.n) || entries.length + 1 })
-      for (const block of blocks) {
-        if (budget <= 0) {
-          hasMore = true
-          break outer
-        }
-        entries.push({ type: 'block', key: block?.id ?? `pdf-block-${entries.length}`, block, regionVariant: pdfRegionVariant(block) })
-        budget--
-      }
-    }
-    return { entries, hasMore }
-  }, [pages, visibleBlocks])
-
-  React.useEffect(() => {
-    const sentinel = sentinelRef.current
-    if (sentinel === null || !view.hasMore || typeof IntersectionObserver !== 'function') return undefined
-    const observer = new IntersectionObserver(
-      (observed) => {
-        for (const entry of observed) {
-          if (!entry.isIntersecting) continue
-          setVisibleBlocks((current) => (current >= totalBlocks ? current : current + BLOCK_BATCH))
-          break
-        }
-      },
-      { root: reader.scrollRoot ?? null, rootMargin: '1400px 0px', threshold: 0 },
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [view.hasMore, totalBlocks, visibleBlocks, reader.scrollRoot])
-
-  if (content === null || totalBlocks === 0) {
+  if (content === null || !reader.blocks.length) {
     const switchToOriginal = typeof reader.setMode === 'function' ? () => reader.setMode('original') : null
     return h(
       'div',
@@ -469,57 +455,57 @@ function PdfReflow({ content, reader, t }) {
   return h(
     'div',
     { className: 'dr-reader-content dr-pdf-reflow' },
-    view.entries.map((entry) =>
-      entry.type === 'page'
-        ? h(
-            'div',
-            { key: entry.key, className: 'dr-pdf-page-sep', role: 'separator', 'aria-label': t('reader.page', undefined, { page: entry.page, total: totalPages }) },
-            h('span', { className: 'dr-pdf-page-sep-label' }, t('reader.page', undefined, { page: entry.page, total: totalPages })),
-            !inlinePageLinks.has(entry.page) && h(
-              'button',
-              {
-                type: 'button',
-                className: clsx('dr-pdf-sep-btn', figurePages.has(entry.page) && 'is-figure'),
-                title: figurePages.has(entry.page)
-                  ? `${t('reader.figurePageHint', 'This page contains a figure/table — open it in the original layout')} · ${t('reader.page', undefined, { page: entry.page, total: totalPages })}`
-                  : `${t('reader.original', 'Original')} · ${t('reader.page', undefined, { page: entry.page, total: totalPages })}`,
-                onClick: () => {
-                  try {
-                    reader.setMode?.('original')
-                    reader.requestPage?.(entry.page)
-                  } catch {
-                    /* stale reader session */
-                  }
-                },
-              },
-              h(IconBook, { size: 11 }),
-              ` ${entry.page}`,
-            ),
-          )
-        : entry.regionVariant
-          ? h(PdfRegion, {
-              key: entry.key,
-              pdf: regionPdf,
-              docId,
-              block: entry.block,
-              variant: entry.regionVariant,
-              number: entry.block.numberPlacedInImage ? undefined : entry.block.number,
-              reader,
-              t,
-              failed: regionPdfError !== null,
-            })
-          : entry.block.originalFigurePage ? h(React.Fragment, {key:entry.key},
-              h('button', {
-                type:'button', className:'dr-pdf-sep-btn is-figure',
-                title:t('reader.figurePageHint', 'Open the figure in its original layout'),
-                onClick:() => { reader.setMode?.('original'); reader.requestPage?.(entry.block.page) },
-              }, h(IconBook, {size:12}), `${t('reader.original', 'Original')} · ${entry.block.page}`),
-              h(ParagraphBlock, {block:entry.block}))
-            : h(ParagraphBlock, { key: entry.key, block: entry.block }),
-    ),
-    view.hasMore
-      ? h('div', { key: 'pdf-load-more', className: 'dr-pdf-loadmore', ref: sentinelRef }, h(Spinner, { size: 14 }), t('reader.loadingMore', 'Loading more text…'))
-      : h('div', { key: 'pdf-end', className: 'dr-pdf-loadmore' }, '·'),
+    h(ReflowWindow, { reader, blocks: reader.blocks, renderBlock: (block, index) => {
+      const page = pageStarts.get(block)
+      const variant = pdfRegionVariant(block)
+      const separator = page ? h(
+        'div',
+        { className: 'dr-pdf-page-sep', role: 'separator', 'aria-label': t('reader.page', undefined, { page, total: totalPages }) },
+        h('span', { className: 'dr-pdf-page-sep-label' }, t('reader.page', undefined, { page, total: totalPages })),
+        !inlinePageLinks.has(page) && h(
+          'button',
+          {
+            type: 'button',
+            className: clsx('dr-pdf-sep-btn', figurePages.has(page) && 'is-figure'),
+            title: figurePages.has(page)
+              ? `${t('reader.figurePageHint', 'This page contains a figure/table — open it in the original layout')} · ${t('reader.page', undefined, { page, total: totalPages })}`
+              : `${t('reader.original', 'Original')} · ${t('reader.page', undefined, { page, total: totalPages })}`,
+            onClick: () => {
+              try {
+                reader.setMode?.('original')
+                reader.requestPage?.(page)
+              } catch {
+                /* stale reader session */
+              }
+            },
+          },
+          h(IconBook, { size: 11 }),
+          ` ${page}`,
+        ),
+      ) : null
+      const body = variant
+      ? h(PdfRegion, {
+          requestPdf,
+          pdf: regionPdf,
+          docId,
+          block,
+          variant,
+          number: block.numberPlacedInImage ? undefined : block.number,
+          reader,
+          t,
+          failed: regionPdfError !== null,
+        })
+      : block.originalFigurePage ? h(React.Fragment, null,
+          h('button', {
+            type:'button', className:'dr-pdf-sep-btn is-figure',
+            title:t('reader.figurePageHint', 'Open the figure in its original layout'),
+            onClick:() => { reader.setMode?.('original'); reader.requestPage?.(block.page) },
+          }, h(IconBook, {size:12}), `${block.mediaFallback ? t('reader.mediaFallback', 'Caption unverified · View original page') : t('reader.original', 'Original')} · ${block.page}`),
+          h(ParagraphBlock, { block }))
+        : h(ParagraphBlock, { block })
+      return h(React.Fragment, { key: block.id ?? `pdf-block-${index}` }, separator, body)
+    } }),
+    h('div', { className: 'dr-pdf-loadmore' }, '·'),
   )
 }
 

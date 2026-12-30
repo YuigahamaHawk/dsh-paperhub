@@ -1,6 +1,7 @@
 import { ReaderError, byteLength } from './util.js'
 import { translationIssue } from '../shared/translation-contract.js'
 import { MYMEMORY } from '../shared/translation-engines.js'
+import { ProviderGuard } from './provider-guard.js'
 
 const MYMEMORY_URL = 'https://api.mymemory.translated.net/get'
 const MYMEMORY_LIMIT = 500
@@ -66,6 +67,8 @@ export class MachineTranslator {
   #myMemoryQueue = Promise.resolve()
   #myMemoryResumeAt = 0
   #libreCatalog = null
+
+  constructor(guard = new ProviderGuard()) { this.guard = guard }
 
   async myMemory(text, route, target, signal) {
     const task = this.#myMemoryQueue.then(async () => {
@@ -152,7 +155,7 @@ export class MachineTranslator {
       try {
         const values = myMemory
           ? [await this.myMemory(group[0].body, route, lang, signal)]
-          : await this.libreTranslate(group.map(input => input.body), route, lang, signal)
+          : await this.guard.run(route, signal, () => this.libreTranslate(group.map(input => input.body), route, lang, signal))
         group.forEach((input, index) => {
           const value = values[index]
           input.result = typeof value === 'string' && value.trim()

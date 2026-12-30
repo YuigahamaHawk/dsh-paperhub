@@ -19,6 +19,18 @@ export function resolveReadingAnchor(blocks, ui, progress) {
 // Keep a common reading line below both the PDF zoom toolbar and the reader header.
 export const PDF_READING_LINE = 84
 
+// Resolve a position inside a merged paragraph before switching to the
+// original PDF. An active source-text hit is more precise than scroll height.
+export function originalPointInBlock(pages, block, fraction, hit) {
+  const exact = hit?.blockId === block?.id && !hit?.translated && Number.isInteger(hit?.start)
+  const offset = exact ? hit.start : Math.floor(fraction * (block?.text?.length ?? 0))
+  const part = block?.sourceRanges?.find(r => offset >= r.start && offset < r.end)
+  const source = part && pages?.find(p => p.n === part.page)?.flowBaseBlocks?.find(b => b.id === part.id)
+  const rect = source?.sourceRect ?? source?.rect ?? block?.sourceRect ?? block?.rect
+  const relative = source ? (offset-part.start)/(part.end-part.start) : fraction
+  return {page:source ? part.page : block?.page, y:Number.isFinite(rect?.y) ? Math.min(1,Math.max(0,rect.y + relative * (rect.h ?? 0))) : 0}
+}
+
 export function visiblePdfPoint(root) {
   if (!root) return null
   const line = root.getBoundingClientRect().top + PDF_READING_LINE
